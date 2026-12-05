@@ -1,0 +1,389 @@
+# Spec: Campaign Image Finder
+
+**Status:** Draft, 12/5/2026. **Due:** Thursday 12/10/2026, 11:59 PM MT.
+
+## 1. Summary
+
+A local app that reads my D&D campaign notes from Google Docs and finds everything that could use an image: characters, creatures, places, encounter sites and items. It lists them by category. When I choose to, I can edit/add to a description for an entry, and have the app find images for it (web search now, AI generation later). I pick the ones I want, and the app saves them for later use in FoundryVTT.
+
+The hard parts are the data model and sync. The docs keep growing, and the app has to keep its entity list current without redoing work or overwriting my corrections.
+
+## 2. Scope
+
+**In scope (this week)**
+- Separate campaigns, each made up of one or more Google Docs, with entities and images kept apart between campaigns.
+- Add, pause and remove synced docs.
+- Sync docs, processing only what changed.
+- AI extraction of image-worthy entities from changed text.
+- Browse entities by category, with sorting, groups and scene ↔ battlemap links.
+- Fix extraction mistakes: merge, group, dismiss, recategorize and add manually.
+- Write a description, run an image search, choose images and save them locally.
+- Copy chosen images into Foundry's `Data` folder.
+
+**Later (stretch)**
+- AI image generation from the description.
+- A desktop window (Electron) around the same app.
+- A real FoundryVTT module.
+
+**Out of scope**
+- Multiple users, hosting and accounts.
+- License tracking (personal home use only).
+- Audio.
+
+## 3. Environment
+
+- Runs on my Mac. I'm the only user.
+- A Node + TypeScript backend serves a browser UI on `localhost`. The database and image files are local.
+- External services: Google Docs/Drive API (read only), Claude API (extraction and query writing), Brave Search API (images), Openverse API (images). Later, an image generation API.
+
+## 4. Workflow
+
+0. **Set up a campaign** (once): create a campaign such as "Myridia" and add its doc or docs by pasting each doc's URL. Docs can be added, paused or removed later (section 6.1). Everything below happens inside the selected campaign.
+1. **Sync** runs when the app starts, when I click *Sync now*, and every few minutes while the app is open. New entities show up in their tabs marked **new**. The app never prompts me for anything.
+2. **Browse** the five tabs: *Portraits, Creatures, Scenes, Battlemaps, Items*. Entries can be sorted by name, by mention count, by first appearance in the doc, or by recently added, and filtered by status or "has images." The default view hides dismissed and orphaned entries. A view switch with counts, such as *Orphaned (3) · Dismissed (12) · All*, shows them, and from there I can restore or permanently delete an entry.
+3. **Review** an entity when I choose. Its page shows the mentions (doc excerpts) and any appearance details the extraction found. From there I can rename, recategorize, dismiss, merge it with another entity, put it in a group, or link a scene to a battlemap.
+4. **Describe** the entity. It has one description, which I write. The app may pre-fill it from appearance details in the doc.
+5. **Find images.** The app turns the description into 2–3 search queries, which I can edit. It runs them against Brave and Openverse and shows one combined grid with duplicates removed.
+6. **Choose.** Images I keep are downloaded and attached to the entity. I can mark the rest as rejected or just ignore them.
+7. **Export.** The app copies an entity's kept images into Foundry's `Data` folder under `campaign-images/<category>/`.
+
+## 5. Concepts and rules
+
+| Concept | Rule |
+|---|---|
+| **Campaign** | A separate space with its own docs, entities, groups, links and images. Nothing is shared between campaigns: merges, groups and links only work within one campaign, and alias matching only looks in the current campaign. |
+| **Document** | A synced Google Doc. It belongs to exactly one campaign, and a campaign can have many docs. |
+| **Entity** | Something that needs an image. It has exactly one category, a name, aliases, one description, a status and an origin. |
+| **Category** | One of portrait, creature, scene, battlemap or item. Scenes and battlemaps are separate entities. |
+| **Status** | Stored values: `new` (not yet reviewed), `active` (reviewed) and `dismissed`. **Orphaned** is not stored. It's derived: an extracted entity with no mentions left in the current doc text. |
+| **Origin** | `extracted` (found by sync) or `manual` (I added it). Manual entities are never orphaned. |
+| **Alias** | Another name for the same entity, e.g. "Grover" and "the Grovekeeper." Aliases are used to match new mentions to existing entities. |
+| **Merge** | "These are the same thing." The absorbed entity's name becomes an alias, and its mentions and images move over. It runs as one transaction. |
+| **Group** | "These are different versions of one thing," e.g. Curtis and Uramaz, or a scene in four seasons. A group has a shared label and one category, and the UI shows it as an expandable row. Each version keeps its own description and images. |
+| **Dismiss** | Hides an entity without deleting it. If sync finds new mentions of it later, they attach to it and it stays dismissed, so it doesn't come back. Restoring it makes it `active` again. |
+| **Delete** | Permanently removes an entity, along with its aliases, mentions, links and images (including the image files). Unlike dismiss, a later mention of the same name creates a new entity. Offered in the Orphaned and Dismissed views and for manual entities. |
+| **Suggested groups and links** | Sync may group entities as versions of each other, or link a scene to a battlemap, when the doc makes the connection clear. These are applied automatically and marked *suggested* in the UI. If I remove one, the app records a rejection so it isn't suggested again. Suggestions never override my changes: an entity I've grouped or ungrouped by hand is never regrouped. Merges are only ever suggested ("possible duplicate"), never applied, because they're hard to undo. |
+| **Scene ↔ battlemap link** | Connects scenes to battlemaps. Each end is either a single entity or a whole group, so a link can be entity ↔ entity (winter scene ↔ snowy map), group ↔ group (all Ravenscrest seasons ↔ all courtyard maps), or mixed (the Wreck ↔ its day and night deck maps). A group end covers every current member, including versions added later. |
+| **Image** | Belongs to exactly one entity. |
+| **Image request** | Saves a copy of the description and queries used, so older images still show what produced them after the description changes. |
+
+## 6. Sync design
+
+The goal is to do the minimum work each time and keep results stable. Re-extracting the whole doc on every sync would be affordable, but the AI would return slightly different entities each time, and my corrections would end up attached to records that keep changing. So the app processes only what changed.
+
+1. **Change check.** A Drive `files.get` request returns `modifiedTime` and the version for each tracked doc. If nothing changed, sync stops there.
+2. **Fetch.** A Docs API `documents.get` request returns structured paragraphs with heading styles and text formatting. Strikethrough text is dropped, and empty paragraphs are skipped.
+3. **Chunk.** Each paragraph becomes a chunk, which records:
+   - the **heading path** it sits under (e.g. "Chapter 3: Adoras Adventures"),
+   - its position in the doc,
+   - a **content hash** of its normalized text, plus an occurrence number so that identical paragraphs (like a repeated `[Chorus]`) stay distinct.
+4. **Diff.** Compare the new chunk hashes with the stored, non-removed chunks for that doc:
+   - *Unchanged:* update the position only. No AI call.
+   - *New:* insert it and queue it for extraction.
+   - *Gone:* mark it removed (soft delete). Its mentions stop counting, which is how entities become orphaned.
+
+   An edited paragraph counts as one removal plus one addition. Entity identity lives in the Entity and Alias tables, not in chunks, so the re-extracted mention reattaches to the same entity.
+5. **Extract.** Queued chunks are sent to Claude in batches. Each batch includes context-only neighbor paragraphs and the heading path. A short line like "Adoras" means little on its own, but it does under "Cities:". The prompt also includes the current entity roster (id, category, name and aliases), so Claude can return either an existing entity id or a new entity proposal.
+6. **Resolve.** The code validates each result:
+   - An existing id, or an exact alias match within the category, attaches the mention.
+   - A close but uncertain name match creates a new entity flagged as a possible duplicate of the existing one.
+   - Anything else creates a new entity with status `new`.
+7. **Suggest relationships.** The extraction output can also say that a mention is a version of another entity ("Uramaz is what Curtis became") or that a battlemap belongs to a scene ("the main deck of the Wreck"). The code applies these as suggested groups and links (section 5), unless:
+   - one side was grouped or ungrouped by hand, or
+   - the same pair was rejected before.
+8. **Record.** A SyncRun row records the counts (chunks added, removed, unchanged; entities created) and any error. Each doc's sync runs in one transaction, so a failed sync rolls back and the next one starts cleanly.
+
+**Not handled in v1:** moving a paragraph without editing it counts as unchanged, which is correct. Splitting or joining paragraphs counts as edits.
+
+Extraction and resolution run per campaign: the entity list sent to Claude only includes that campaign's entities. So if one doc in a campaign mentions an entity that another doc in the same campaign introduced, both mentions attach to the same entity.
+
+### 6.1 Document lifecycle
+
+| Action | What happens |
+|---|---|
+| **Add** | Paste a doc URL into a campaign. The app checks that it can read the doc, stores it as `active`, and runs a first sync, which extracts every chunk. If the doc was removed from this campaign before, it's reactivated rather than added twice. |
+| **Pause** | State becomes `paused`. Sync skips the doc. Its chunks, mentions and entities are kept as they are. |
+| **Resume** | State returns to `active`, and the next sync picks up whatever changed while it was paused. |
+| **Remove** | State becomes `removed`. A final sync run marks all its chunks removed, so entities that only this doc mentioned become orphaned. **My work is never deleted:** entities with a description, images, a group, links or manual edits stay. An optional checkbox also deletes the doc's untouched entities (still `new`, no description, no images). |
+| **Unavailable** | The doc was deleted in Drive or access was lost. Sync records the error, sets the state to `unavailable`, and changes nothing else. Fixing access and syncing again sets it back to `active`. |
+
+Moving a doc to another campaign isn't supported in v1. Remove it and add it to the other campaign.
+
+**Shared docs across campaigns (not in v1):** a lore doc used by two campaigns would need a many-to-many link between campaigns and docs, with mentions stored per campaign. The schema can be extended this way later.
+
+## 7. AI usage in the app
+
+| Task | Model | Notes |
+|---|---|---|
+| Entity extraction | Claude Opus 5.5 (`claude-opus-5-5`) | Structured output with a JSON schema for each mention: category, name, existing entity id or null, appearance details quoted from the text, and the chunk id. |
+| Search query writing | Claude Opus 5.5 | Turns a description into 2–3 image search queries. |
+| Image generation (stretch) | Not chosen yet | Claude doesn't generate images, so this needs a separate provider. |
+
+**Cost:** the whole doc is about 16k tokens today, so the first full extraction costs well under a dollar. Incremental syncs and query writing cost cents. A cheaper model, such as Claude Haiku 5.5, is an option if quality holds.
+
+## 8. Image sources
+
+| Source | Notes |
+|---|---|
+| **Brave Search API (images)** | General web image search. About $5 per 1,000 requests, and the $5 monthly credit covers personal use. Needs a card on file. Brave's terms limit storing search results, so the app keeps only the images I choose, for personal use. |
+| **Openverse API** | Free Creative Commons images. Useful for textures, landscapes and real-world references. Thin on fantasy character art. |
+| Google Custom Search | **Not usable.** It's closed to new customers and shuts down on 1/1/2027. |
+| Generation (stretch) | Expected to be the main source for specific NPC portraits, which web search rarely finds. |
+
+## 9. Data model
+
+```mermaid
+erDiagram
+    CAMPAIGN ||--o{ DOCUMENT : "made of"
+    CAMPAIGN ||--o{ ENTITY : contains
+    CAMPAIGN ||--o{ ENTITY_GROUP : contains
+    DOCUMENT ||--o{ SYNC_RUN : "synced by"
+    DOCUMENT ||--o{ CHUNK : contains
+    CHUNK ||--o{ MENTION : contains
+    ENTITY ||--o{ MENTION : "mentioned in"
+    ENTITY ||--o{ ENTITY_ALIAS : "known as"
+    ENTITY_GROUP |o--o{ ENTITY : "has versions"
+    ENTITY |o--o{ SCENE_BATTLEMAP_LINK : "scene end"
+    ENTITY_GROUP |o--o{ SCENE_BATTLEMAP_LINK : "scene end"
+    ENTITY |o--o{ SCENE_BATTLEMAP_LINK : "battlemap end"
+    ENTITY_GROUP |o--o{ SCENE_BATTLEMAP_LINK : "battlemap end"
+    ENTITY ||--o{ IMAGE_REQUEST : "searched for"
+    IMAGE_REQUEST ||--o{ IMAGE_CANDIDATE : returns
+    ENTITY ||--o{ IMAGE : owns
+    IMAGE_CANDIDATE |o--o| IMAGE : "kept as"
+    ENTITY ||--o{ SUGGESTION_REJECTION : "rejected pair"
+
+    CAMPAIGN {
+        int id PK
+        text name UK
+        text export_folder
+        text created_at
+    }
+    DOCUMENT {
+        int id PK
+        int campaign_id FK
+        text google_file_id
+        text title
+        text state
+        text last_version
+        text last_modified_time
+        text last_error
+    }
+    SYNC_RUN {
+        int id PK
+        int document_id FK
+        text started_at
+        text finished_at
+        text status
+        int chunks_added
+        int chunks_removed
+        int entities_created
+        text error
+    }
+    CHUNK {
+        int id PK
+        int document_id FK
+        text content_hash
+        int occurrence
+        text heading_path
+        text text
+        int position
+        int added_sync_id FK
+        int removed_sync_id FK
+        text extracted_at
+    }
+    ENTITY {
+        int id PK
+        int campaign_id FK
+        text category
+        text name
+        text description
+        text status
+        text origin
+        int group_id FK
+        text group_source
+        int possible_duplicate_of FK
+        text created_at
+        text updated_at
+    }
+    ENTITY_ALIAS {
+        int entity_id FK
+        text alias
+        text normalized
+    }
+    MENTION {
+        int id PK
+        int entity_id FK
+        int chunk_id FK
+        text surface_text
+        text appearance_notes
+    }
+    ENTITY_GROUP {
+        int id PK
+        int campaign_id FK
+        text label
+        text category
+        text origin
+    }
+    SCENE_BATTLEMAP_LINK {
+        int id PK
+        int campaign_id FK
+        int scene_entity_id FK
+        int scene_group_id FK
+        int battlemap_entity_id FK
+        int battlemap_group_id FK
+        text origin
+    }
+    SUGGESTION_REJECTION {
+        int campaign_id FK
+        text kind
+        int first_entity_id FK
+        int second_entity_id FK
+        text rejected_at
+    }
+    IMAGE_REQUEST {
+        int id PK
+        int entity_id FK
+        text kind
+        text description_snapshot
+        text queries
+        text created_at
+    }
+    IMAGE_CANDIDATE {
+        int id PK
+        int request_id FK
+        text source
+        text image_url
+        text page_url
+        int width
+        int height
+        int rank
+        text decision
+    }
+    IMAGE {
+        int id PK
+        int entity_id FK
+        int candidate_id FK
+        text file_path
+        text sha256
+        int width
+        int height
+        text exported_path
+        text created_at
+    }
+```
+
+**Constraints and indexes**
+- `DOCUMENT`: unique `(campaign_id, google_file_id)`. `state` is limited to `active`, `paused`, `removed` or `unavailable` with a `CHECK` constraint.
+- **Campaign isolation:** groups, links and merges must keep both sides in the same campaign.
+  - Group membership: `ENTITY (group_id, campaign_id, category)` is a composite foreign key to `ENTITY_GROUP (id, campaign_id, category)`. The database rejects a member from another campaign or category, and changing a group's category cascades to its members.
+  - Links: `SCENE_BATTLEMAP_LINK` stores `campaign_id` plus fixed category columns (`CHECK = 'scene'` / `'battlemap'`) inside composite foreign keys to `ENTITY (id, campaign_id, category)` and `ENTITY_GROUP (id, campaign_id, category)`.
+  - Mentions: the chunk's campaign is two joins away (chunk → document → campaign), so triggers check that a mention's entity and chunk share a campaign.
+  - Merges are checked in application code inside the merge transaction.
+- `ENTITY`: indexed on `(campaign_id, category, status)` for the tab lists.
+- `CHUNK`: unique `(document_id, content_hash, occurrence)` among rows where `removed_sync_id IS NULL`, as a partial unique index. Also indexed on `(document_id, removed_sync_id)`.
+- `ENTITY_ALIAS`: primary key `(entity_id, normalized)`. Resolution looks up aliases by `normalized` within one campaign through a join on `ENTITY`, so `normalized` is indexed. The entity's own name is stored as an alias too, so lookups only need one table.
+- `ENTITY.category`, `ENTITY.status` and `ENTITY.origin` are limited to fixed values with `CHECK` constraints.
+- `SCENE_BATTLEMAP_LINK` is an **exclusive arc**:
+  - `CHECK`s require exactly one of `scene_entity_id` / `scene_group_id`, and exactly one of `battlemap_entity_id` / `battlemap_group_id`.
+  - A composite foreign key with a NULL column isn't enforced, so only the arc in use is checked.
+  - Uniqueness is a unique index on `ifnull(column, 0)` for all four ends, since NULLs never collide in a plain unique index.
+  - Each end column has a partial index.
+  - Deleting an entity or group deletes the links at that end.
+  - The `linked_entity_pair` view expands group ends into (scene entity, battlemap entity) pairs for the UI.
+- `ENTITY_GROUP`: deleting a group ungroups its members (a trigger, since `ON DELETE SET NULL` would also null the member's campaign and category).
+- `IMAGE.sha256` is indexed so the same file isn't downloaded twice for one entity.
+- **Suggestion provenance:**
+  - `ENTITY_GROUP.origin` and `SCENE_BATTLEMAP_LINK.origin` are `suggested` or `manual`.
+  - `ENTITY.group_source` is `none` (never grouped), `suggested` (grouped by sync, so it must have a group) or `manual` (grouped *or ungrouped* by me, which sync never changes).
+  - Deleting a group resets `suggested` members to `none`.
+- `SUGGESTION_REJECTION`: primary key `(kind, first_entity_id, second_entity_id)`, with `kind` either `group` or `link`.
+  - For `group`, a `CHECK` requires the smaller id first, so (a, b) and (b, a) are the same rejection.
+  - Composite foreign keys keep both entities in the rejection's campaign.
+  - Rows are deleted along with either entity.
+- **Orphaned (derived):** `origin = 'extracted'` and no mention in a chunk where `removed_sync_id IS NULL`. This is a query or view, not a stored column.
+
+## 10. Tech stack
+
+| Layer | Choice | Why |
+|---|---|---|
+| Runtime | Node 24 LTS + TypeScript | The language I chose, and the same as a future Foundry module. Node 24 runs the server's `.ts` files directly, with no build step. |
+| Server | Fastify | Small and well typed. |
+| Database | SQLite via `better-sqlite3`, with hand-written SQL migrations | Local, one file, no server. Hand-written SQL keeps the database design visible, which suits the course. |
+| Frontend | React + Vite | Tabs, grids and expandable groups are straightforward. |
+| Google | `googleapis` with an OAuth desktop client (loopback redirect) | Read-only scopes: `documents.readonly` and `drive.metadata.readonly`. While the OAuth app is in Google's "testing" mode, its refresh token expires after 7 days, which is fine for this project. |
+| Claude | `@anthropic-ai/sdk` with structured outputs | See section 7. |
+| Image files | Stored on disk under `data/images/<entity-id>/`, with the path and hash in the database | Keeps the database small. |
+| Secrets | `.env` (Anthropic and Brave keys) and the Google client JSON, both gitignored | Never committed. |
+
+## 11. UI sketch
+
+```
+┌───────────────────────────────────────────────────────────────────────┐
+│ Campaign: [Myridia ▾]  [Docs ⚙]   Synced 2 min ago [Sync now] [+ Add] │
+├───────────────────────────────────────────────────────────────────────┤
+│ Portraits | Creatures | Scenes | Battlemaps | Items                   │
+├──────────────────────────────┬────────────────────────────────────────┤
+│ Sort: mentions ▾ Filter: all │ Curtis Aberdee            [portrait ▾] │
+│ ▾ Curtis / Uramaz (2)        │ Aliases: Curtis                        │
+│     Curtis Aberdee      12 ● │ Group: Curtis / Uramaz                 │
+│     Uramaz the Terrible  9   │ Mentions (12) ▸ "Curtis is born..."    │
+│   Rosa Silverwinkle  NEW 1   │ Description:                           │
+│   Khorda Bloodfist   NEW 2   │ ┌────────────────────────────────────┐ │
+│   Alroyzo Allstaff       8   │ │ Young human wizard, early 20s...   │ │
+│   ...                        │ └────────────────────────────────────┘ │
+│ [Merge] [Group] [Dismiss]    │ [Find images]                          │
+│                              │ Kept: [img] [img]   Candidates: ▦▦▦▦   │
+└──────────────────────────────┴────────────────────────────────────────┘
+```
+
+The list supports multi-select for merge and group. **Docs ⚙** opens the current campaign's doc list, with each doc's state, last sync time and last error, plus buttons to add, pause, resume and remove docs. **+ Add** adds an entity by hand.
+
+## 12. Build plan
+
+There are 2 hours logged so far. Planned: about 38 more, for a total of about 40, the top of the expected 30–40. Suggested groups and links (in phases 3 and 4) are the first thing to cut if time runs short.
+
+| # | Phase | Hours | Done when |
+|---|---|---|---|
+| 1 | Finish the spec, scaffold the project, write the SQL schema and migrations | 4 | `npm run dev` serves an empty UI and the DB is created |
+| 2 | Google OAuth, campaigns and doc lifecycle, fetch, chunk, hash and diff, sync runs | 6 | Re-syncing the Myridia doc reports correct added/removed/unchanged counts. Pause and remove behave as in section 6.1. |
+| 3 | Claude extraction, entity resolution, suggested groups and links | 7 | The first sync fills the tabs, and an edit to the doc changes only the affected entities. A rejected suggestion stays rejected after a re-sync. |
+| 4 | UI: campaign switcher, docs panel, tabs, sorting, views (orphaned, dismissed, all), detail view, merge, group, dismiss, restore, delete, add, links | 9 | All the corrections in section 5 work and survive a re-sync |
+| 5 | Image search: query writing, Brave and Openverse, candidates, keep/download | 5 | I can find and keep a portrait for an NPC |
+| 6 | Export to Foundry's `Data` folder | 1 | Kept images appear in Foundry's file picker |
+| 7 | Collaboration (required, at least 3 h, in class on Mon 12/7 and Wed 12/9) | 3 | Notes for the collaboration report |
+| 8 | Final report, diagrams, demo GIF/video, class post, collaboration PDF | 5 | Submitted |
+| — | *Stretch:* image generation | +3 | — |
+
+**Day by day** (about 6 hours a day, Sat 12/5 to Thu 12/10):
+
+| Day | Focus | Milestone |
+|---|---|---|
+| Sat 12/5 | Phases 1–2 | Schema in place, Google sign-in works |
+| Sun 12/6 | Phases 2–3 | Sync and extraction fill the database |
+| Mon 12/7 (class) | Phase 3 + collaboration | Show the extracted entity list in class and get feedback on the data model |
+| Tue 12/8 | Phase 4 | Corrections work in the UI |
+| Wed 12/9 (class) | Phase 5 + collaboration | Demo finding a portrait in class |
+| Thu 12/10 | Phases 6, 8 | Report, demo, class post and collaboration PDF submitted by 11:59 PM |
+
+Phases 1–3 are the foundation. If time runs short, cut phase 6 first, then simplify phase 4 (e.g., drop the link UI). Leave Thursday evening for the report, no matter what.
+
+## 13. How this maps to the final report
+
+| Report item | Source |
+|---|---|
+| Diagrams | ERD (section 9), architecture diagram, sync flow (section 6) |
+| AI integration | Extraction and resolution, search query writing |
+| How AI helped build it | Claude Code for design, schema, and implementation |
+| Scaling and performance | Hash-based incremental sync, indexes, cost per sync |
+| Authentication | Google OAuth with read-only scopes, keys kept local. What changes for multiple users. |
+| Concurrency | Sync running while I edit: one transaction per doc sync and per merge, SQLite WAL mode |
+| Failover | Sync is idempotent and rolls back on failure. The local DB can be backed up by copying one file. |
+
+## 14. Open questions
+
+1. Which image generation provider? Decide when phase 5 is done.
+
+**Decided**
+- Scene ↔ battlemap links use an exclusive arc, so each end is an entity or a group (section 9).
+- Each doc belongs to one campaign in v1. Sharing a doc between campaigns is a possible extension (section 6.1).
