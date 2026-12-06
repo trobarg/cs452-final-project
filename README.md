@@ -14,8 +14,14 @@ Requires Node 24 or later.
 
 ```sh
 npm install
-cp .env.example .env   # then add API keys (not needed yet)
-npm run dev            # API on 127.0.0.1:3001, UI on http://127.0.0.1:5173
+npm run dev   # API on 127.0.0.1:3001, UI on http://127.0.0.1:5173
+```
+
+API keys go in a `.env` file in the project root (gitignored):
+
+```sh
+ANTHROPIC_API_KEY=...
+BRAVE_API_KEY=...
 ```
 
 The SQLite database and downloaded images live in `data/`, which is gitignored.
