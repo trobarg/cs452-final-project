@@ -1,5 +1,6 @@
 import type { DB } from "../db.ts";
 import { badRequest, conflict, notFound } from "../errors.ts";
+import type { ExtractionResult, ExtractionService } from "../extract/extraction.ts";
 import { GoogleNotConnectedError } from "../google/auth.ts";
 import { extractParagraphs } from "./chunker.ts";
 import { diffChunks, type LiveChunk } from "./diff.ts";
@@ -39,6 +40,10 @@ export interface SyncResult {
   chunksAdded: number;
   chunksRemoved: number;
   chunksUnchanged: number;
+  entitiesCreated: number;
+  /** Extraction details, when extraction ran and finished. */
+  extraction?: ExtractionResult;
+  /** Why the sync failed, or why extraction stopped after a successful diff. */
   error: string | null;
 }
 
@@ -60,12 +65,15 @@ const now = () => new Date().toISOString();
 export class SyncService {
   private readonly db: DB;
   private readonly google: GoogleApi;
+  /** Turns new chunks into entities after each diff. Optional so sync can be tested on its own. */
+  private readonly extraction: ExtractionService | undefined;
   /** Documents with a sync in progress, so two syncs of one doc never overlap. */
   private readonly running = new Set<number>();
 
-  constructor(db: DB, google: GoogleApi) {
+  constructor(db: DB, google: GoogleApi, extraction?: ExtractionService) {
     this.db = db;
     this.google = google;
+    this.extraction = extraction;
     // A run still marked 'running' at startup was cut off by a restart. Its
     // writes either all happened or none did, so it only needs closing out.
     db.prepare(
@@ -156,10 +164,44 @@ export class SyncService {
     }
     if (this.running.has(documentId)) throw conflict(`"${doc.title ?? "This doc"}" is already syncing.`);
     this.running.add(documentId);
+    try {
+      const result = await this.fetchAndDiff(doc, options);
+      // Extraction also runs after a skipped diff, to finish chunks left
+      // pending by an earlier interrupted or failed extraction.
+      if (result.status !== "failed") await this.extractPending(result);
+      return result;
+    } finally {
+      this.running.delete(documentId);
+    }
+  }
 
+  /** Runs extraction for a doc's pending chunks and records the outcome on the sync run. */
+  private async extractPending(result: SyncResult): Promise<void> {
+    if (!this.extraction || this.extraction.pendingCount(result.documentId) === 0) return;
+    try {
+      const extraction = await this.extraction.extractDocument(result.documentId);
+      result.entitiesCreated = extraction.entitiesCreated;
+      result.extraction = extraction;
+      this.db.prepare("UPDATE sync_run SET entities_created = ? WHERE id = ?").run(extraction.entitiesCreated, result.syncRunId);
+    } catch (err) {
+      // Batches saved before the failure stay saved; the rest are retried next sync.
+      const message = `Extraction stopped: ${err instanceof Error ? err.message : String(err)}`;
+      result.error = message;
+      result.extraction = undefined;
+      this.db.transaction(() => {
+        this.db.prepare("UPDATE sync_run SET error = ? WHERE id = ?").run(message, result.syncRunId);
+        this.db.prepare("UPDATE document SET last_error = ? WHERE id = ?").run(message, result.documentId);
+      })();
+    }
+  }
+
+  /** The Google half of a sync: change check, then fetch, chunk and diff. Never throws for doc problems. */
+  private async fetchAndDiff(doc: DocumentRow, options: { force?: boolean }): Promise<SyncResult> {
+    const documentId = doc.id;
     const syncRunId = Number(this.db.prepare("INSERT INTO sync_run (document_id) VALUES (?)").run(documentId).lastInsertRowid);
     const result: SyncResult = {
-      syncRunId, documentId, status: "failed", chunksAdded: 0, chunksRemoved: 0, chunksUnchanged: 0, error: null,
+      syncRunId, documentId, status: "failed", chunksAdded: 0, chunksRemoved: 0, chunksUnchanged: 0,
+      entitiesCreated: 0, error: null,
     };
 
     try {
@@ -234,8 +276,6 @@ export class SyncService {
       })();
       if (err instanceof GoogleNotConnectedError) throw conflict(message);
       return result;
-    } finally {
-      this.running.delete(documentId);
     }
   }
 

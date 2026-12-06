@@ -13,7 +13,10 @@ export interface Campaign {
 }
 
 /** Builds the HTTP API. Kept separate from index.ts so tests can use app.inject(). */
-export function buildApp(db: DB, options: { logger?: boolean; google?: GoogleAuth; sync?: SyncService } = {}) {
+export function buildApp(
+  db: DB,
+  options: { logger?: boolean; google?: GoogleAuth; sync?: SyncService; extractionEnabled?: boolean } = {},
+) {
   const app = Fastify({ logger: options.logger === false ? false : { level: "info" } });
   const google = options.google;
 
@@ -32,6 +35,8 @@ export function buildApp(db: DB, options: { logger?: boolean; google?: GoogleAut
   app.get("/api/health", async () => ({
     ok: true,
     schemaVersion: db.pragma("user_version", { simple: true }) as number,
+    // Whether an Anthropic API key is configured (never the key itself).
+    extractionEnabled: options.extractionEnabled ?? false,
   }));
 
   app.get("/api/campaigns", async () =>

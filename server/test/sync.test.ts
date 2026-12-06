@@ -7,6 +7,7 @@ import { extractParagraphs, normalizeText } from "../src/sync/chunker.ts";
 import { diffChunks } from "../src/sync/diff.ts";
 import { GOOGLE_DOC_MIME, parseDocId, type DocsDocument, type DocsStructuralElement, type GoogleApi } from "../src/sync/google-docs.ts";
 import { SyncService } from "../src/sync/sync.ts";
+import { ExtractionService } from "../src/extract/extraction.ts";
 
 const migrationsDir = path.resolve(import.meta.dirname, "..", "migrations");
 
@@ -243,6 +244,38 @@ describe("SyncService", () => {
     assert.equal(again.document.state, "active");
     assert.equal(again.sync.chunksAdded, 3);
     assert.equal(db.prepare("SELECT COUNT(*) FROM document").pluck().get(), 1);
+  });
+
+  test("sync runs extraction on new chunks; a failed extraction is recorded and resumed on the next sync", async () => {
+    let fail = true;
+    const extractor = {
+      async extract(message: string) {
+        if (fail) throw new Error("API overloaded");
+        const chunk = /\[(c\d+)\] Adoras/.exec(message)?.[1];
+        return {
+          output: {
+            new_entities: chunk ? [{ key: "n1", category: "scene" as const, name: "Adoras", aliases: [] }] : [],
+            mentions: chunk ? [{ chunk, entity: "n1", surface_text: "Adoras", appearance_notes: "" }] : [],
+            versions: [], battlemap_links: [],
+          },
+          usage: { inputTokens: 1, cacheReadTokens: 0, outputTokens: 1 },
+        };
+      },
+    };
+    const withExtraction = new SyncService(db, google, new ExtractionService(db, extractor));
+
+    const { document, sync: first } = await withExtraction.addDocument(campaignId, DOC_URL);
+    assert.equal(first.status, "succeeded");
+    assert.match(first.error ?? "", /Extraction stopped: API overloaded/);
+    assert.equal(withExtraction.listDocuments(campaignId)[0]!.pending_extraction, 3);
+
+    fail = false;
+    const second = await withExtraction.syncDocument(document.id);
+    assert.equal(second.status, "skipped");
+    assert.equal(second.entitiesCreated, 1);
+    assert.equal(second.error, null);
+    assert.equal(withExtraction.listDocuments(campaignId)[0]!.pending_extraction, 0);
+    assert.equal(db.prepare("SELECT entities_created FROM sync_run WHERE id = ?").pluck().get(second.syncRunId), 1);
   });
 
   test("a sync cut off by a server restart is marked failed when the service starts", async () => {
