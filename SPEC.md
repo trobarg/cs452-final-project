@@ -91,7 +91,12 @@ The goal is to do the minimum work each time and keep results stable. Re-extract
 7. **Suggest relationships.** The extraction output can also say that a mention is a version of another entity ("Uramaz is what Curtis became") or that a battlemap belongs to a scene ("the main deck of the Wreck"). The code applies these as suggested groups and links (section 5), unless:
    - one side was grouped or ungrouped by hand, or
    - the same pair was rejected before.
-8. **Record.** A SyncRun row records the counts (chunks added, removed, unchanged; entities created) and any error. Each doc's sync runs in one transaction, so a failed sync rolls back and the next one starts cleanly.
+8. **Record.** A SyncRun row records the counts (chunks added, removed, unchanged; entities created) and any error.
+
+**Transactions.** Sync never keeps a transaction open while waiting on Google or Claude:
+- The chunk diff (steps 3–4) is written in one short transaction, so the doc's chunks always match one version of the doc.
+- Each extraction batch's results (steps 5–7) are written in their own short transaction, and that transaction also sets those chunks' `extracted_at`.
+- If sync fails partway, everything already saved stays. The next sync skips the diff if the doc hasn't changed, and picks up the chunks whose `extracted_at` is still NULL.
 
 **Not handled in v1:** moving a paragraph without editing it counts as unchanged, which is correct. Splitting or joining paragraphs counts as edits.
 
@@ -377,8 +382,8 @@ Phases 1–3 are the foundation. If time runs short, cut phase 6 first, then sim
 | How AI helped build it | Claude Code for design, schema, and implementation |
 | Scaling and performance | Hash-based incremental sync, indexes, cost per sync |
 | Authentication | Google OAuth with read-only scopes, keys kept local. What changes for multiple users. |
-| Concurrency | Sync running while I edit: one transaction per doc sync and per merge, SQLite WAL mode |
-| Failover | Sync is idempotent and rolls back on failure. The local DB can be backed up by copying one file. |
+| Concurrency | Sync running while I edit: short transactions that never wait on network calls, one transaction per merge, SQLite WAL mode |
+| Failover | Sync resumes from the last saved batch after a failure. The local DB can be backed up by copying one file. |
 
 ## 14. Open questions
 

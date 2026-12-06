@@ -1,0 +1,32 @@
+{
+  "name": "campaign-image-finder",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Finds and organizes images for the characters, places and items in a D&D campaign's Google Docs.",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "dev": "concurrently -k -n api,web -c blue,magenta \"node --watch server/src/index.ts\" \"vite\"",
+    "build": "vite build",
+    "test": "node --test \"server/test/**/*.test.ts\"",
+    "typecheck": "tsc"
+  },
+  "dependencies": {
+    "better-sqlite3": "^13.2.0",
+    "fastify": "^5.12.8"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^9.6.0",
+    "@types/node": "^24.19.4",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "concurrently": "^10.1.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.1"
+  }
+}
