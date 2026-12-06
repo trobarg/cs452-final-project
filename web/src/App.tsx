@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { api, type Campaign } from "./api.ts";
+import { api, type Campaign, type GoogleStatus } from "./api.ts";
 
 const TABS = [
   { id: "portrait", label: "Portraits" },
@@ -53,6 +53,7 @@ export function App() {
         <span className={`api-status api-status--${apiStatus}`}>
           {apiStatus === "ok" ? "Connected" : apiStatus === "down" ? "API not reachable" : "Connecting…"}
         </span>
+        {apiStatus === "ok" && <GoogleConnection onError={setError} />}
       </header>
 
       {error && (
@@ -96,6 +97,56 @@ export function App() {
         />
       )}
     </div>
+  );
+}
+
+/** Shows which Google account is connected, with connect/disconnect buttons. */
+function GoogleConnection(props: { onError: (message: string) => void }) {
+  const [status, setStatus] = useState<GoogleStatus | null>(null);
+
+  useEffect(() => {
+    const refresh = () => api.googleStatus().then(setStatus).catch(() => setStatus(null));
+    refresh();
+    // Sign-in finishes in another tab; re-check when the user comes back.
+    window.addEventListener("focus", refresh);
+    return () => window.removeEventListener("focus", refresh);
+  }, []);
+
+  async function connect() {
+    // Open the tab synchronously, inside the click, so the browser doesn't block it as a pop-up.
+    const tab = window.open("about:blank", "_blank");
+    try {
+      const { url } = await api.googleConnect();
+      if (tab) tab.location.href = url;
+      else window.location.href = url;
+    } catch (err) {
+      tab?.close();
+      props.onError((err as Error).message);
+    }
+  }
+
+  async function disconnect() {
+    setStatus(await api.googleDisconnect());
+  }
+
+  if (!status) return null;
+  if (!status.configured) {
+    return <span className="google-status">Google: not set up (see README)</span>;
+  }
+  if (!status.connected) {
+    return (
+      <button className="google-connect" onClick={connect}>
+        Connect Google
+      </button>
+    );
+  }
+  return (
+    <span className="google-status">
+      Google: {status.account ?? "connected"}{" "}
+      <button className="link-button" onClick={disconnect}>
+        Disconnect
+      </button>
+    </span>
   );
 }
 

@@ -107,6 +107,19 @@ select {
   color: var(--bad);
 }
 
+.google-status {
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+
+.link-button {
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--accent);
+  text-decoration: underline;
+}
+
 .banner {
   margin: 12px 16px 0;
   padding: 8px 12px;

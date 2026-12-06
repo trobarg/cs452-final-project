@@ -24,7 +24,9 @@ ANTHROPIC_API_KEY=...
 BRAVE_API_KEY=...
 ```
 
-The SQLite database and downloaded images live in `data/`, which is gitignored.
+Google access needs a **Desktop app** OAuth client from Google Cloud Console, with the Google Docs API and Google Drive API enabled and the `documents.readonly` and `drive.metadata.readonly` scopes. Save its JSON as `credentials/google-oauth-client.json` (gitignored), then use **Connect Google** in the app.
+
+The SQLite database, the Google sign-in token and downloaded images live in `data/`, which is gitignored.
 
 | Command | What it does |
 |---|---|

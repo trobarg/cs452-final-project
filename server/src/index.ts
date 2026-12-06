@@ -2,10 +2,12 @@ import { mkdirSync } from "node:fs";
 import { config } from "./config.ts";
 import { openDatabase } from "./db.ts";
 import { buildApp } from "./app.ts";
+import { GoogleAuth } from "./google/auth.ts";
 
 mkdirSync(config.imagesDir, { recursive: true });
 const db = openDatabase(config.dbPath, config.migrationsDir);
-const app = buildApp(db);
+const google = new GoogleAuth(config.google);
+const app = buildApp(db, { google });
 
 const shutdown = async () => {
   await app.close();

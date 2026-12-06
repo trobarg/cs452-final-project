@@ -1,5 +1,6 @@
 import Fastify from "fastify";
 import type { DB } from "./db.ts";
+import type { GoogleAuth } from "./google/auth.ts";
 
 export interface Campaign {
   id: number;
@@ -9,8 +10,9 @@ export interface Campaign {
 }
 
 /** Builds the HTTP API. Kept separate from index.ts so tests can use app.inject(). */
-export function buildApp(db: DB, options: { logger?: boolean } = {}) {
+export function buildApp(db: DB, options: { logger?: boolean; google?: GoogleAuth } = {}) {
   const app = Fastify({ logger: options.logger === false ? false : { level: "info" } });
+  const google = options.google;
 
   app.get("/api/health", async () => ({
     ok: true,
@@ -50,5 +52,62 @@ export function buildApp(db: DB, options: { logger?: boolean } = {}) {
     },
   );
 
+  // --- Google sign-in -------------------------------------------------------
+
+  if (google) {
+    app.get("/api/google/status", async () => google.status());
+
+    app.post("/api/google/connect", async (_request, reply) => {
+      try {
+        return { url: await google.startSignIn() };
+      } catch (err) {
+        return reply.code(400).send({ error: (err as Error).message });
+      }
+    });
+
+    app.post("/api/google/disconnect", async () => {
+      google.signOut();
+      return google.status();
+    });
+
+    // Google redirects the browser here after sign-in. This page is opened in
+    // its own tab, so it answers with a small HTML page rather than JSON.
+    app.get<{ Querystring: { code?: string; state?: string; error?: string } }>(
+      "/api/google/callback",
+      async (request, reply) => {
+        const { code, state, error } = request.query;
+        reply.type("text/html; charset=utf-8");
+        if (error) {
+          return callbackPage("Google sign-in was cancelled", `Google reported: ${error}. You can close this tab and try again.`);
+        }
+        if (!code || !state) {
+          return reply.code(400).send(callbackPage("Sign-in failed", "The response from Google was missing information."));
+        }
+        try {
+          const status = await google.finishSignIn(code, state);
+          const who = status.account ? ` as ${status.account}` : "";
+          return callbackPage("Google connected", `Signed in${who}. You can close this tab and return to the app.`);
+        } catch (err) {
+          request.log.warn({ err: (err as Error).message }, "Google sign-in failed");
+          return reply.code(400).send(callbackPage("Sign-in failed", (err as Error).message));
+        }
+      },
+    );
+  }
+
   return app;
+}
+
+function escapeHtml(text: string): string {
+  return text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+}
+
+function callbackPage(title: string, message: string): string {
+  return `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${escapeHtml(title)}</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 32rem; margin: 4rem auto; padding: 0 1rem; color-scheme: light dark; }
+</style></head>
+<body><h1>${escapeHtml(title)}</h1><p>${escapeHtml(message)}</p></body></html>`;
 }

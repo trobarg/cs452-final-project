@@ -10,13 +10,21 @@ if (existsSync(envFile)) {
 }
 
 const dataDir = path.resolve(process.env.DATA_DIR ?? path.join(projectRoot, "data"));
+const host = "127.0.0.1";
+const port = Number(process.env.API_PORT ?? 3001);
 
 export const config = {
   // Bind to loopback only: this is a single-user local app.
-  host: "127.0.0.1",
-  port: Number(process.env.API_PORT ?? 3001),
+  host,
+  port,
   dataDir,
   dbPath: path.join(dataDir, "app.db"),
   imagesDir: path.join(dataDir, "images"),
   migrationsDir: path.join(projectRoot, "server", "migrations"),
+  google: {
+    clientFile: path.join(projectRoot, "credentials", "google-oauth-client.json"),
+    tokenFile: path.join(dataDir, "google-token.json"),
+    // Desktop OAuth clients accept any loopback address, so no console setup is needed for this.
+    redirectUri: `http://${host}:${port}/api/google/callback`,
+  },
 };

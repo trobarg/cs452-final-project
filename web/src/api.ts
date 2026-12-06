@@ -5,6 +5,12 @@ export interface Campaign {
   created_at: string;
 }
 
+export interface GoogleStatus {
+  configured: boolean;
+  connected: boolean;
+  account: string | null;
+}
+
 export interface Health {
   ok: boolean;
   schemaVersion: number;
@@ -27,4 +33,7 @@ export const api = {
   listCampaigns: () => request<Campaign[]>("/api/campaigns"),
   createCampaign: (name: string) =>
     request<Campaign>("/api/campaigns", { method: "POST", body: JSON.stringify({ name }) }),
+  googleStatus: () => request<GoogleStatus>("/api/google/status"),
+  googleConnect: () => request<{ url: string }>("/api/google/connect", { method: "POST" }),
+  googleDisconnect: () => request<GoogleStatus>("/api/google/disconnect", { method: "POST" }),
 };

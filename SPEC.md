@@ -316,7 +316,7 @@ erDiagram
 | Server | Fastify | Small and well typed. |
 | Database | SQLite via `better-sqlite3`, with hand-written SQL migrations | Local, one file, no server. Hand-written SQL keeps the database design visible, which suits the course. |
 | Frontend | React + Vite | Tabs, grids and expandable groups are straightforward. |
-| Google | `googleapis` with an OAuth desktop client (loopback redirect) | Read-only scopes: `documents.readonly` and `drive.metadata.readonly`. While the OAuth app is in Google's "testing" mode, its refresh token expires after 7 days, which is fine for this project. |
+| Google | `google-auth-library` with an OAuth desktop client (loopback redirect, PKCE), calling the Docs and Drive REST APIs directly | Read-only scopes: `documents.readonly` and `drive.metadata.readonly`. While the OAuth app is in Google's "testing" mode, its refresh token expires after 7 days, which is fine for this project. |
 | Claude | `@anthropic-ai/sdk` with structured outputs | See section 7. |
 | Image files | Stored on disk under `data/images/<entity-id>/`, with the path and hash in the database | Keeps the database small. |
 | Secrets | `.env` (Anthropic and Brave keys) and the Google client JSON, both gitignored | Never committed. |
