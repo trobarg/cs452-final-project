@@ -1,6 +1,9 @@
 import Fastify from "fastify";
 import type { DB } from "./db.ts";
+import { HttpError } from "./errors.ts";
 import type { GoogleAuth } from "./google/auth.ts";
+import { registerDocumentRoutes } from "./routes/documents.ts";
+import type { SyncService } from "./sync/sync.ts";
 
 export interface Campaign {
   id: number;
@@ -10,9 +13,21 @@ export interface Campaign {
 }
 
 /** Builds the HTTP API. Kept separate from index.ts so tests can use app.inject(). */
-export function buildApp(db: DB, options: { logger?: boolean; google?: GoogleAuth } = {}) {
+export function buildApp(db: DB, options: { logger?: boolean; google?: GoogleAuth; sync?: SyncService } = {}) {
   const app = Fastify({ logger: options.logger === false ? false : { level: "info" } });
   const google = options.google;
+
+  // Expected errors carry their own status and a message meant for the UI.
+  // Anything else is logged and reported generically.
+  app.setErrorHandler((err, request, reply) => {
+    if (err instanceof HttpError) return reply.code(err.statusCode).send({ error: err.message });
+    const status = (err as { statusCode?: number }).statusCode;
+    if (status && status >= 400 && status < 500) return reply.code(status).send({ error: (err as Error).message });
+    request.log.error(err);
+    return reply.code(500).send({ error: "Something went wrong. Check the server log for details." });
+  });
+
+  if (options.sync) registerDocumentRoutes(app, options.sync);
 
   app.get("/api/health", async () => ({
     ok: true,
