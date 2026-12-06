@@ -18,6 +18,8 @@ The hard parts are the data model and sync. The docs keep growing, and the app h
 - Browse entities by category, with sorting, groups and scene ↔ battlemap links.
 - Fix extraction mistakes: merge, group, dismiss, recategorize and add manually.
 - Write a description, run an image search, choose images and save them locally.
+- Bulk export and import of descriptions as a CSV file, to write many descriptions at once in a spreadsheet or editor.
+- Batch image search: run searches for many entities with one button, then review the results entity by entity.
 - Copy chosen images into Foundry's `Data` folder.
 
 **Later (stretch)**
@@ -43,7 +45,9 @@ The hard parts are the data model and sync. The docs keep growing, and the app h
 2. **Browse** the five tabs: *Portraits, Creatures, Scenes, Battlemaps, Items*. Entries can be sorted by name, by mention count, by first appearance in the doc, or by recently added, and filtered by status or "has images." The default view hides dismissed and orphaned entries. A view switch with counts, such as *Orphaned (3) · Dismissed (12) · All*, shows them, and from there I can restore or permanently delete an entry.
 3. **Review** an entity when I choose. Its page shows the mentions (doc excerpts) and any appearance details the extraction found. From there I can rename, recategorize, dismiss, merge it with another entity, put it in a group, or link a scene to a battlemap.
 4. **Describe** the entity. It has one description, which I write. The app may pre-fill it from appearance details in the doc.
+   - **In bulk:** export the current tab (or a selection) as a CSV with id, category, name, aliases, the doc's appearance notes and the description. I fill in descriptions in a spreadsheet or editor, then import the file. Import only changes descriptions, matched by id. It reports how many were updated, unchanged or skipped. A row is skipped if that entity was edited in the app after the export, so neither copy silently overwrites the other.
 5. **Find images.** The app turns the description into 2–3 search queries, which I can edit. It runs them against Brave and Openverse and shows one combined grid with duplicates removed.
+   - **In bulk:** select entities (or "everything in this tab with a description and no images") and press one button. The app shows the estimated number of API calls first, then runs the searches one after another in the background with a progress count. The results wait on each entity for review.
 6. **Choose.** Images I keep are downloaded and attached to the entity. I can mark the rest as rejected or just ignore them.
 7. **Export.** The app copies an entity's kept images into Foundry's `Data` folder under `campaign-images/<category>/`.
 
@@ -54,7 +58,7 @@ The hard parts are the data model and sync. The docs keep growing, and the app h
 | **Campaign** | A separate space with its own docs, entities, groups, links and images. Nothing is shared between campaigns: merges, groups and links only work within one campaign, and alias matching only looks in the current campaign. |
 | **Document** | A synced Google Doc. It belongs to exactly one campaign, and a campaign can have many docs. |
 | **Entity** | Something that needs an image. It has exactly one category, a name, aliases, one description, a status and an origin. |
-| **Category** | One of portrait, creature, scene, battlemap or item. Scenes and battlemaps are separate entities. |
+| **Category** | One of portrait, creature, scene, battlemap or item. **Portrait:** a unique individual, named or singled out, of any shape (people, but also a named dragon, treant, construct, god or companion animal). **Creature:** a general variety rather than an individual (sea hags, skulks, frost giants), including a group of a kind. Scenes and battlemaps are separate entities. |
 | **Status** | Stored values: `new` (not yet reviewed), `active` (reviewed) and `dismissed`. **Orphaned** is not stored. It's derived: an extracted entity with no mentions left in the current doc text. |
 | **Origin** | `extracted` (found by sync) or `manual` (I added it). Manual entities are never orphaned. |
 | **Alias** | Another name for the same entity, e.g. "Grover" and "the Grovekeeper." Aliases are used to match new mentions to existing entities. |
@@ -346,7 +350,10 @@ The list supports multi-select for merge and group. **Docs ⚙** opens the curre
 
 ## 12. Build plan
 
-There are 2 hours logged so far. Planned: about 38 more, for a total of about 40, the top of the expected 30–40. Suggested groups and links (in phases 3 and 4) are the first thing to cut if time runs short.
+The phases add up to about 43 hours, a little over the expected 30–40. If time runs short, cut in this order:
+1. Foundry export (phase 6).
+2. Description import/export (4b).
+3. The link UI in phase 4.
 
 | # | Phase | Hours | Done when |
 |---|---|---|---|
@@ -354,7 +361,8 @@ There are 2 hours logged so far. Planned: about 38 more, for a total of about 40
 | 2 | Google OAuth, campaigns and doc lifecycle, fetch, chunk, hash and diff, sync runs | 6 | Re-syncing the Myridia doc reports correct added/removed/unchanged counts. Pause and remove behave as in section 6.1. |
 | 3 | Claude extraction, entity resolution, suggested groups and links | 7 | The first sync fills the tabs, and an edit to the doc changes only the affected entities. A rejected suggestion stays rejected after a re-sync. |
 | 4 | UI: campaign switcher, docs panel, tabs, sorting, views (orphaned, dismissed, all), detail view, merge, group, dismiss, restore, delete, add, links | 9 | All the corrections in section 5 work and survive a re-sync |
-| 5 | Image search: query writing, Brave and Openverse, candidates, keep/download | 5 | I can find and keep a portrait for an NPC |
+| 4b | Description export/import (CSV) | 2 | A round trip through a spreadsheet updates descriptions, and a row edited in the app meanwhile is skipped |
+| 5 | Image search: query writing, Brave and Openverse, candidates, keep/download, batch search | 6 | I can find and keep a portrait for an NPC, and run searches for a whole tab at once |
 | 6 | Export to Foundry's `Data` folder | 1 | Kept images appear in Foundry's file picker |
 | 7 | Collaboration (required, at least 3 h, in class on Mon 12/7 and Wed 12/9) | 3 | Notes for the collaboration report |
 | 8 | Final report, diagrams, demo GIF/video, class post, collaboration PDF | 5 | Submitted |
@@ -371,7 +379,7 @@ There are 2 hours logged so far. Planned: about 38 more, for a total of about 40
 | Wed 12/9 (class) | Phase 5 + collaboration | Demo finding a portrait in class |
 | Thu 12/10 | Phases 6, 8 | Report, demo, class post and collaboration PDF submitted by 11:59 PM |
 
-Phases 1–3 are the foundation. If time runs short, cut phase 6 first, then simplify phase 4 (e.g., drop the link UI). Leave Thursday evening for the report, no matter what.
+Phases 1–3 are the foundation. Leave Thursday evening for the report, no matter what.
 
 ## 13. How this maps to the final report
 
