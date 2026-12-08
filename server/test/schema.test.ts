@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import path from "node:path";
 import { beforeEach, describe, test } from "node:test";
-import { openDatabase, type DB } from "../src/db.ts";
+import { loadMigrations, openDatabase, type DB } from "../src/db.ts";
 import { buildApp } from "../src/app.ts";
 
 const migrationsDir = path.resolve(import.meta.dirname, "..", "migrations");
@@ -100,7 +100,8 @@ function summary(entityId: number) {
 
 describe("migrations", () => {
   test("a fresh database reaches the latest schema version with foreign keys on", () => {
-    assert.equal(db.pragma("user_version", { simple: true }), 1);
+    const latest = Math.max(...loadMigrations(migrationsDir).map((m) => m.version));
+    assert.equal(db.pragma("user_version", { simple: true }), latest);
     assert.equal(db.pragma("foreign_keys", { simple: true }), 1);
   });
 });

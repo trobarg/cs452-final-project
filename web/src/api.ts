@@ -1,3 +1,7 @@
+export type Category = "portrait" | "creature" | "scene" | "battlemap" | "item";
+export type EntityStatus = "new" | "active" | "dismissed";
+export type EntityView = "default" | "orphaned" | "dismissed" | "all";
+
 export interface Campaign {
   id: number;
   name: string;
@@ -14,6 +18,105 @@ export interface GoogleStatus {
 export interface Health {
   ok: boolean;
   schemaVersion: number;
+  extractionEnabled: boolean;
+}
+
+export interface EntityListItem {
+  id: number;
+  category: Category;
+  name: string;
+  status: EntityStatus;
+  origin: "extracted" | "manual";
+  group_id: number | null;
+  group_source: "none" | "suggested" | "manual";
+  possible_duplicate_of: number | null;
+  has_description: number;
+  live_mention_count: number;
+  is_orphaned: number;
+  first_appearance: string | null;
+  image_count: number;
+  created_at: string;
+  alias_text: string | null;
+  /** Present on search results: where the search text was found. */
+  match?: SearchMatch;
+}
+
+export interface SearchMatch {
+  field: "name" | "alias" | "description" | "notes" | "version" | "link" | "mention";
+  snippet: string;
+}
+
+export interface GroupInfo {
+  id: number;
+  label: string;
+  category: Category;
+  origin: "suggested" | "manual";
+}
+
+export interface EntityList {
+  entities: EntityListItem[];
+  groups: GroupInfo[];
+  viewCounts: Record<EntityView, number>;
+}
+
+export interface MentionDetail {
+  id: number;
+  surface_text: string;
+  appearance_notes: string;
+  text: string;
+  heading_path: string;
+  document_title: string | null;
+  removed: number;
+}
+
+export interface EntityDetail extends EntityListItem {
+  campaign_id: number;
+  description: string;
+  updated_at: string;
+  aliases: string[];
+  mentions: MentionDetail[];
+  group: (GroupInfo & { members: { id: number; name: string }[] }) | null;
+  possibleDuplicate: { id: number; name: string; category: Category } | null;
+  linked: { id: number; name: string; category: Category; via_group: number; origin: string }[];
+}
+
+export interface EntityChanges {
+  name?: string;
+  description?: string;
+  category?: Category;
+  status?: "active" | "dismissed";
+}
+
+export interface EntitySearchResult {
+  id: number;
+  name: string;
+  category: Category;
+  status: EntityStatus;
+}
+
+/** `matches` is only present while searching. */
+export type TabCounts = Record<Category, { total: number; unreviewed: number; matches?: number }>;
+
+export interface DocumentSummary {
+  id: number;
+  campaign_id: number;
+  google_file_id: string;
+  title: string | null;
+  state: "active" | "paused" | "removed" | "unavailable";
+  last_synced_at: string | null;
+  last_error: string | null;
+  live_chunks: number;
+  pending_extraction: number;
+}
+
+export interface SyncResult {
+  documentId: number;
+  status: "succeeded" | "skipped" | "failed";
+  chunksAdded: number;
+  chunksRemoved: number;
+  chunksUnchanged: number;
+  entitiesCreated: number;
+  error: string | null;
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -28,12 +131,42 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return body as T;
 }
 
+const post = <T>(path: string, body?: unknown) =>
+  request<T>(path, { method: "POST", body: body === undefined ? undefined : JSON.stringify(body) });
+
 export const api = {
   health: () => request<Health>("/api/health"),
   listCampaigns: () => request<Campaign[]>("/api/campaigns"),
-  createCampaign: (name: string) =>
-    request<Campaign>("/api/campaigns", { method: "POST", body: JSON.stringify({ name }) }),
+  createCampaign: (name: string) => post<Campaign>("/api/campaigns", { name }),
+
   googleStatus: () => request<GoogleStatus>("/api/google/status"),
-  googleConnect: () => request<{ url: string }>("/api/google/connect", { method: "POST" }),
-  googleDisconnect: () => request<GoogleStatus>("/api/google/disconnect", { method: "POST" }),
+  googleConnect: () => post<{ url: string }>("/api/google/connect"),
+  googleDisconnect: () => post<GoogleStatus>("/api/google/disconnect"),
+
+  tabCounts: (campaignId: number, query = "") =>
+    request<TabCounts>(`/api/campaigns/${campaignId}/tab-counts?q=${encodeURIComponent(query)}`),
+  listEntities: (campaignId: number, category: Category, view: EntityView, query = "") =>
+    request<EntityList>(
+      `/api/campaigns/${campaignId}/entities?category=${category}&view=${view}&q=${encodeURIComponent(query)}`,
+    ),
+  getEntity: (entityId: number) => request<EntityDetail>(`/api/entities/${entityId}`),
+  updateEntity: (entityId: number, changes: EntityChanges) =>
+    request<EntityDetail>(`/api/entities/${entityId}`, { method: "PATCH", body: JSON.stringify(changes) }),
+
+  searchEntities: (campaignId: number, query: string) =>
+    request<EntitySearchResult[]>(`/api/campaigns/${campaignId}/entity-search?q=${encodeURIComponent(query)}`),
+  notDuplicate: (entityId: number) => post<EntityDetail>(`/api/entities/${entityId}/not-duplicate`),
+  /** Merges `entityId` into `targetId`; the target survives and is returned. */
+  mergeEntity: (entityId: number, targetId: number) => post<EntityDetail>(`/api/entities/${entityId}/merge`, { targetId }),
+  moveMentions: (entityId: number, mentionIds: number[], target: { newName: string } | { targetId: number }) =>
+    post<{ source: EntityDetail; target: EntityDetail }>(`/api/entities/${entityId}/move-mentions`, { mentionIds, ...target }),
+
+  listDocuments: (campaignId: number) => request<DocumentSummary[]>(`/api/campaigns/${campaignId}/documents`),
+  addDocument: (campaignId: number, url: string) =>
+    post<{ document: DocumentSummary; sync: SyncResult }>(`/api/campaigns/${campaignId}/documents`, { url }),
+  syncCampaign: (campaignId: number) => post<SyncResult[]>(`/api/campaigns/${campaignId}/sync`),
+  pauseDocument: (documentId: number) => post<DocumentSummary>(`/api/documents/${documentId}/pause`),
+  resumeDocument: (documentId: number) => post<DocumentSummary>(`/api/documents/${documentId}/resume`),
+  removeDocument: (documentId: number, deleteUntouched: boolean) =>
+    post<{ chunksRemoved: number; entitiesDeleted: number }>(`/api/documents/${documentId}/remove`, { deleteUntouched }),
 };

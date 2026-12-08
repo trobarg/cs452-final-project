@@ -1,6 +1,6 @@
 import type { DB } from "../db.ts";
 import type { EntityExtractor, ExtractionUsage } from "./claude.ts";
-import { isFullerName, looksLikeSameName, normalizeName } from "./names.ts";
+import { capitalizeFirst, isFullerName, looksLikeSameName, normalizeName } from "./names.ts";
 import { renderUserMessage, type PromptLine, type RosterEntry } from "./prompt.ts";
 import type { Category, ExtractionOutput } from "./schema.ts";
 
@@ -187,7 +187,7 @@ export class ExtractionService {
             `INSERT INTO entity (campaign_id, category, name, origin, possible_duplicate_of)
              VALUES (?, ?, ?, 'extracted', ?)`,
           )
-          .run(campaignId, proposed.category, names[0], duplicateOf).lastInsertRowid,
+          .run(campaignId, proposed.category, capitalizeFirst(names[0]!), duplicateOf).lastInsertRowid,
       );
       for (const alias of names) this.addAlias(id, alias);
       keyToId.set(proposed.key, id);
@@ -303,7 +303,7 @@ export class ExtractionService {
       { name: string; status: string; origin: string };
     if (entity.status !== "new" || entity.origin !== "extracted") return;
     if (isFullerName(entity.name, alias)) {
-      this.db.prepare("UPDATE entity SET name = ? WHERE id = ?").run(alias.trim(), entityId);
+      this.db.prepare("UPDATE entity SET name = ? WHERE id = ?").run(capitalizeFirst(alias), entityId);
     }
   }
 

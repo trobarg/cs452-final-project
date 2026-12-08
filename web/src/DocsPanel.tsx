@@ -1,0 +1,165 @@
+import { useEffect, useState, type SyntheticEvent } from "react";
+import { api, type DocumentSummary } from "./api.ts";
+
+const STATE_LABELS: Record<DocumentSummary["state"], string> = {
+  active: "Syncing",
+  paused: "Paused",
+  removed: "Removed",
+  unavailable: "Unavailable",
+};
+
+function when(iso: string | null): string {
+  return iso ? new Date(iso).toLocaleString() : "never";
+}
+
+/** The docs that feed a campaign: add, pause, resume and remove (SPEC.md 6.1). */
+export function DocsPanel(props: { campaignId: number; campaignName: string; onClose: () => void; onChanged: () => void }) {
+  const [docs, setDocs] = useState<DocumentSummary[] | null>(null);
+  const [url, setUrl] = useState("");
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
+  const [removing, setRemoving] = useState<DocumentSummary | null>(null);
+  const [deleteUntouched, setDeleteUntouched] = useState(false);
+
+  const load = () => api.listDocuments(props.campaignId).then(setDocs).catch((err: Error) => setError(err.message));
+  useEffect(() => {
+    load();
+  }, [props.campaignId]);
+
+  async function run(label: string, action: () => Promise<string | void>) {
+    setBusy(label);
+    setError(null);
+    setMessage(null);
+    try {
+      const result = await action();
+      if (result) setMessage(result);
+      await load();
+      props.onChanged();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  function add(event: SyntheticEvent) {
+    event.preventDefault();
+    run("Adding the doc and reading it. A long doc can take a few minutes…", async () => {
+      const { document, sync } = await api.addDocument(props.campaignId, url);
+      setUrl("");
+      return sync.error
+        ? `Added "${document.title}", but: ${sync.error}`
+        : `Added "${document.title}": ${sync.chunksAdded} paragraphs, ${sync.entitiesCreated} new entries.`;
+    });
+  }
+
+  const visible = (docs ?? []).filter((d) => d.state !== "removed");
+  const removed = (docs ?? []).filter((d) => d.state === "removed");
+
+  return (
+    <div className="modal-backdrop" onClick={(e) => e.target === e.currentTarget && props.onClose()}>
+      <div className="modal" role="dialog" aria-modal="true" aria-label={`Docs in ${props.campaignName}`}>
+        <header className="modal__header">
+          <h2>Docs in {props.campaignName}</h2>
+          <button className="secondary" onClick={props.onClose}>
+            Close
+          </button>
+        </header>
+
+        {error && (
+          <p className="banner banner--error" role="alert">
+            {error}
+          </p>
+        )}
+        {busy && <p className="banner">{busy}</p>}
+        {message && !busy && <p className="banner banner--ok">{message}</p>}
+
+        {docs && visible.length === 0 && <p className="empty">No docs yet. Paste a Google Docs link below.</p>}
+        <ul className="doc-list">
+          {visible.map((doc) => (
+            <li key={doc.id} className="doc">
+              <div className="doc__main">
+                <a href={`https://docs.google.com/document/d/${doc.google_file_id}/edit`} target="_blank" rel="noreferrer">
+                  {doc.title ?? "Untitled doc"}
+                </a>
+                <span className={`badge${doc.state === "unavailable" ? " badge--warn" : doc.state === "active" ? " badge--ok" : ""}`}>
+                  {STATE_LABELS[doc.state]}
+                </span>
+              </div>
+              <div className="doc__meta">
+                {doc.live_chunks} paragraphs · last synced {when(doc.last_synced_at)}
+                {doc.pending_extraction > 0 && ` · ${doc.pending_extraction} waiting to be read`}
+              </div>
+              {doc.last_error && <div className="doc__error">{doc.last_error}</div>}
+              <div className="doc__actions">
+                {doc.state === "paused" ? (
+                  <button className="secondary" disabled={!!busy} onClick={() => run("Resuming…", () => api.resumeDocument(doc.id).then(() => {}))}>
+                    Resume
+                  </button>
+                ) : (
+                  <button className="secondary" disabled={!!busy} onClick={() => run("Pausing…", () => api.pauseDocument(doc.id).then(() => {}))}>
+                    Pause
+                  </button>
+                )}
+                <button className="secondary" disabled={!!busy} onClick={() => { setRemoving(doc); setDeleteUntouched(false); }}>
+                  Remove
+                </button>
+              </div>
+            </li>
+          ))}
+        </ul>
+
+        {removing && (
+          <div className="confirm">
+            <p>
+              Remove <strong>{removing.title ?? "this doc"}</strong> from {props.campaignName}? Entries only it mentions become
+              orphaned. Anything you've described, grouped, linked or added images to is kept.
+            </p>
+            <label>
+              <input type="checkbox" checked={deleteUntouched} onChange={(e) => setDeleteUntouched(e.target.checked)} /> Also
+              delete its entries that I never touched
+            </label>
+            <div className="detail-actions">
+              <button
+                disabled={!!busy}
+                onClick={() => {
+                  const doc = removing;
+                  setRemoving(null);
+                  run("Removing…", async () => {
+                    const r = await api.removeDocument(doc.id, deleteUntouched);
+                    return `Removed "${doc.title}": ${r.chunksRemoved} paragraphs, ${r.entitiesDeleted} entries deleted.`;
+                  });
+                }}
+              >
+                Remove doc
+              </button>
+              <button className="secondary" onClick={() => setRemoving(null)}>
+                Cancel
+              </button>
+            </div>
+          </div>
+        )}
+
+        <form className="new-campaign" onSubmit={add}>
+          <input
+            aria-label="Google Docs link"
+            placeholder="Paste a Google Docs link"
+            value={url}
+            onChange={(e) => setUrl(e.target.value)}
+            required
+          />
+          <button type="submit" disabled={!!busy || !url.trim()}>
+            Add doc
+          </button>
+        </form>
+
+        {removed.length > 0 && (
+          <p className="doc__meta">
+            Removed earlier: {removed.map((d) => d.title ?? "Untitled doc").join(", ")}. Paste a doc's link again to bring it back.
+          </p>
+        )}
+      </div>
+    </div>
+  );
+}

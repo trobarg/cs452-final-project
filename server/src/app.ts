@@ -2,7 +2,9 @@ import Fastify from "fastify";
 import type { DB } from "./db.ts";
 import { HttpError } from "./errors.ts";
 import type { GoogleAuth } from "./google/auth.ts";
+import { EntityService } from "./entities/entities.ts";
 import { registerDocumentRoutes } from "./routes/documents.ts";
+import { registerEntityRoutes } from "./routes/entities.ts";
 import type { SyncService } from "./sync/sync.ts";
 
 export interface Campaign {
@@ -31,6 +33,7 @@ export function buildApp(
   });
 
   if (options.sync) registerDocumentRoutes(app, options.sync);
+  registerEntityRoutes(app, new EntityService(db));
 
   app.get("/api/health", async () => ({
     ok: true,

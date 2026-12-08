@@ -77,3 +77,9 @@ export function isFullerName(current: string, candidate: string): boolean {
   // capitalized word or a small connector ("the Terrible", "of Zenis-Takam").
   return /^\p{Lu}/u.test(rest) || (/^(the|of|de|du|von|van|al|el)\s+\p{Lu}/iu.test(rest));
 }
+
+/** Entity names always start with a capital: "the outcast angel" -> "The outcast angel". */
+export function capitalizeFirst(name: string): string {
+  const trimmed = name.trim();
+  return trimmed.charAt(0).toLocaleUpperCase() + trimmed.slice(1);
+}
