@@ -2,7 +2,8 @@ import { useCallback, useEffect, useRef, useState, type SyntheticEvent } from "r
 import { api, type Campaign, type Category, type GoogleStatus, type SyncResult, type TabCounts } from "./api.ts";
 import { DocsPanel } from "./DocsPanel.tsx";
 import { EntityDetail } from "./EntityDetail.tsx";
-import { EntityList } from "./EntityList.tsx";
+import { EntityList, type Selection } from "./EntityList.tsx";
+import { GroupDetail } from "./GroupDetail.tsx";
 
 const TABS: { id: Category; label: string }[] = [
   { id: "portrait", label: "Portraits" },
@@ -30,12 +31,15 @@ export function App() {
   const [campaigns, setCampaigns] = useState<Campaign[]>([]);
   const [campaignId, setCampaignId] = useState<number | null>(null);
   const [tab, setTab] = useState<Category>("portrait");
-  const [selectedId, setSelectedId] = useState<number | null>(null);
+  // The detail pane shows one entry or one group of versions.
+  const [selected, setSelected] = useState<Selection | null>(null);
+  const [creatingCampaign, setCreatingCampaign] = useState(false);
   const [tabCounts, setTabCounts] = useState<TabCounts | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
   const [apiStatus, setApiStatus] = useState<"checking" | "ok" | "down">("checking");
   const [error, setError] = useState<string | null>(null);
   const [docsOpen, setDocsOpen] = useState(false);
+  const [adding, setAdding] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [syncNote, setSyncNote] = useState<string | null>(null);
   const syncingRef = useRef(false);
@@ -92,7 +96,7 @@ export function App() {
 
   useEffect(() => {
     if (campaignId === null) return;
-    setSelectedId(null);
+    setSelected(null);
     setSyncNote(null);
     sync(true);
     const timer = window.setInterval(() => sync(true), AUTO_SYNC_MS);
@@ -102,6 +106,22 @@ export function App() {
   const campaign = campaigns.find((c) => c.id === campaignId) ?? null;
   const tabLabel = TABS.find((t) => t.id === tab)!.label;
 
+  // Opening something switches to its tab, since an entry or group lives in exactly one category.
+  const openEntity = (id: number, category: Category) => {
+    setTab(category);
+    setSelected({ kind: "entity", id });
+  };
+  const openGroup = (id: number, category: Category) => {
+    setTab(category);
+    setSelected({ kind: "group", id });
+  };
+  const addCampaign = (c: Campaign) => {
+    setCampaigns((list) => [...list, c].sort((a, b) => a.name.localeCompare(b.name)));
+    setCampaignId(c.id);
+    setCreatingCampaign(false);
+    setError(null);
+  };
+
   return (
     <div className="app">
       <header className="toolbar">
@@ -109,12 +129,16 @@ export function App() {
         {campaigns.length > 0 && (
           <label className="campaign-picker">
             Campaign
-            <select value={campaignId ?? ""} onChange={(e) => setCampaignId(Number(e.target.value))}>
+            <select
+              value={campaignId ?? ""}
+              onChange={(e) => (e.target.value === "new" ? setCreatingCampaign(true) : setCampaignId(Number(e.target.value)))}
+            >
               {campaigns.map((c) => (
                 <option key={c.id} value={c.id}>
                   {c.name}
                 </option>
               ))}
+              <option value="new">New campaign…</option>
             </select>
           </label>
         )}
@@ -125,6 +149,9 @@ export function App() {
             </button>
             <button className="secondary" disabled={syncing} onClick={() => sync(false)}>
               {syncing ? "Syncing…" : "Sync now"}
+            </button>
+            <button className="secondary" onClick={() => setAdding(true)}>
+              + Add entry
             </button>
             {syncNote && <span className="sync-note">{syncNote}</span>}
           </>
@@ -155,7 +182,7 @@ export function App() {
                 className={tab === t.id ? "tab tab--active" : "tab"}
                 onClick={() => {
                   setTab(t.id);
-                  setSelectedId(null);
+                  setSelected(null);
                 }}
               >
                 {t.label}
@@ -181,45 +208,151 @@ export function App() {
               campaignId={campaign.id}
               category={tab}
               categoryLabel={tabLabel}
-              selectedId={selectedId}
+              selected={selected}
               refreshKey={refreshKey}
               search={search}
               query={query}
               onSearchChange={setSearch}
-              onSelect={setSelectedId}
+              onSelect={(id) => setSelected({ kind: "entity", id })}
+              onSelectGroup={(id) => setSelected({ kind: "group", id })}
               onError={setError}
             />
-            {selectedId === null ? (
+            {selected === null ? (
               <section className="entity-detail" aria-label="Details">
                 <p className="empty">Select an entry to see where the docs mention it and to describe it.</p>
               </section>
-            ) : (
-              <EntityDetail
-                key={selectedId}
-                entityId={selectedId}
+            ) : selected.kind === "group" ? (
+              <GroupDetail
+                key={`group-${selected.id}`}
+                groupId={selected.id}
                 refreshKey={refreshKey}
                 onChanged={refresh}
-                onSelect={(id, category) => {
-                  setTab(category);
-                  setSelectedId(id);
+                onSelectEntity={openEntity}
+                onSelectGroup={openGroup}
+                onDeleted={() => {
+                  setSelected(null);
+                  refresh();
                 }}
+              />
+            ) : (
+              <EntityDetail
+                key={`entity-${selected.id}`}
+                entityId={selected.id}
+                refreshKey={refreshKey}
+                onChanged={refresh}
+                onSelect={openEntity}
+                onSelectGroup={openGroup}
+                onDeleted={() => setSelected(null)}
               />
             )}
           </main>
           {docsOpen && (
             <DocsPanel campaignId={campaign.id} campaignName={campaign.name} onClose={() => setDocsOpen(false)} onChanged={refresh} />
           )}
+          {adding && (
+            <AddEntry
+              campaignId={campaign.id}
+              defaultCategory={tab}
+              onClose={() => setAdding(false)}
+              onCreated={(kind, id, category) => {
+                setAdding(false);
+                if (kind === "group") openGroup(id, category);
+                else openEntity(id, category);
+                refresh();
+              }}
+            />
+          )}
         </>
       ) : (
-        <NewCampaign
-          onCreated={(c) => {
-            setCampaigns((list) => [...list, c].sort((a, b) => a.name.localeCompare(b.name)));
-            setCampaignId(c.id);
-            setError(null);
-          }}
-          onError={setError}
-        />
+        <NewCampaign onCreated={addCampaign} onError={setError} />
       )}
+      {creatingCampaign && (
+        <div className="modal-backdrop" onClick={(e) => e.target === e.currentTarget && setCreatingCampaign(false)}>
+          <div className="modal" role="dialog" aria-modal="true" aria-label="New campaign">
+            <header className="modal__header">
+              <h2>New campaign</h2>
+              <button className="secondary" onClick={() => setCreatingCampaign(false)}>
+                Close
+              </button>
+            </header>
+            <NewCampaign compact onCreated={addCampaign} onError={setError} />
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** A small dialog for adding an entry the docs don't mention, or an empty group of versions. */
+function AddEntry(props: {
+  campaignId: number;
+  defaultCategory: Category;
+  onClose: () => void;
+  onCreated: (kind: "entity" | "group", id: number, category: Category) => void;
+}) {
+  const [kind, setKind] = useState<"entity" | "group">("entity");
+  const [name, setName] = useState("");
+  const [category, setCategory] = useState<Category>(props.defaultCategory);
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  async function submit(event: SyntheticEvent) {
+    event.preventDefault();
+    setSaving(true);
+    setError(null);
+    try {
+      const created =
+        kind === "group"
+          ? await api.createGroup(props.campaignId, name, category)
+          : await api.createEntity(props.campaignId, name, category);
+      props.onCreated(kind, created.id, created.category);
+    } catch (err) {
+      setError((err as Error).message);
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className="modal-backdrop" onClick={(e) => e.target === e.currentTarget && props.onClose()}>
+      <div className="modal" role="dialog" aria-modal="true" aria-label="Add an entry or group">
+        <header className="modal__header">
+          <h2>Add</h2>
+          <button className="secondary" onClick={props.onClose}>
+            Close
+          </button>
+        </header>
+        <div className="view-switch" role="tablist" aria-label="What to add">
+          <button role="tab" aria-selected={kind === "entity"} className={kind === "entity" ? "chip chip--active" : "chip"} onClick={() => setKind("entity")}>
+            An entry
+          </button>
+          <button role="tab" aria-selected={kind === "group"} className={kind === "group" ? "chip chip--active" : "chip"} onClick={() => setKind("group")}>
+            A group of versions
+          </button>
+        </div>
+        <p className="hint">
+          {kind === "entity"
+            ? "For something that needs an image but isn't in the docs. Sync never changes or removes it."
+            : "An empty group to collect different versions of one thing (ages, forms, seasons). Add entries to it afterwards."}
+        </p>
+        {error && (
+          <p className="banner banner--error" role="alert">
+            {error}
+          </p>
+        )}
+        <form className="new-campaign" onSubmit={submit}>
+          <input aria-label="Name" placeholder="Name" value={name} maxLength={200} autoFocus required onChange={(e) => setName(e.target.value)} />
+          <select aria-label="Category" value={category} onChange={(e) => setCategory(e.target.value as Category)}>
+            {TABS.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.label}
+              </option>
+            ))}
+          </select>
+          <button type="submit" disabled={saving || !name.trim()}>
+            Add
+          </button>
+        </form>
+      </div>
     </div>
   );
 }
@@ -274,7 +407,8 @@ function GoogleConnection(props: { onError: (message: string) => void }) {
   );
 }
 
-function NewCampaign(props: { onCreated: (campaign: Campaign) => void; onError: (message: string) => void }) {
+/** The campaign name form. `compact` is the version shown inside the "New campaign" dialog. */
+function NewCampaign(props: { compact?: boolean; onCreated: (campaign: Campaign) => void; onError: (message: string) => void }) {
   const [name, setName] = useState("");
   const [saving, setSaving] = useState(false);
 
@@ -291,23 +425,37 @@ function NewCampaign(props: { onCreated: (campaign: Campaign) => void; onError: 
     }
   }
 
+  const form = (
+    <form onSubmit={submit} className="new-campaign">
+      <input
+        aria-label="Campaign name"
+        placeholder="e.g. Myridia"
+        value={name}
+        onChange={(e) => setName(e.target.value)}
+        maxLength={200}
+        autoFocus={props.compact}
+        required
+      />
+      <button type="submit" disabled={saving || !name.trim()}>
+        {saving ? "Creating…" : "Create campaign"}
+      </button>
+    </form>
+  );
+  const blurb = <p className="hint">A campaign holds its own docs, entries and images, separate from your other campaigns.</p>;
+
+  if (props.compact) {
+    return (
+      <>
+        {blurb}
+        {form}
+      </>
+    );
+  }
   return (
     <main className="welcome">
       <h2>Create your first campaign</h2>
-      <p>A campaign holds its own docs, entities and images, separate from your other campaigns.</p>
-      <form onSubmit={submit} className="new-campaign">
-        <input
-          aria-label="Campaign name"
-          placeholder="e.g. Myridia"
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-          maxLength={200}
-          required
-        />
-        <button type="submit" disabled={saving || !name.trim()}>
-          {saving ? "Creating…" : "Create campaign"}
-        </button>
-      </form>
+      {blurb}
+      {form}
     </main>
   );
 }

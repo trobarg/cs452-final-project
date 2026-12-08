@@ -50,6 +50,9 @@ const MATCH_RANK: Record<SearchMatch["field"], number> = {
 
 const matchRank = (entity: EntityListItem) => (entity.match ? MATCH_RANK[entity.match.field] : 0);
 
+/** What the detail pane is showing: one entry, or a group of versions. */
+export type Selection = { kind: "entity" | "group"; id: number };
+
 /** A row at the top level of the list: one entity, or a group with its visible members. */
 type Row = { kind: "entity"; entity: EntityListItem } | { kind: "group"; group: GroupInfo; members: EntityListItem[] };
 
@@ -71,7 +74,7 @@ export function EntityList(props: {
   campaignId: number;
   category: Category;
   categoryLabel: string;
-  selectedId: number | null;
+  selected: Selection | null;
   refreshKey: number;
   /** What's typed in the search box. Kept by the parent so it carries across tabs. */
   search: string;
@@ -79,6 +82,7 @@ export function EntityList(props: {
   query: string;
   onSearchChange: (text: string) => void;
   onSelect: (entityId: number) => void;
+  onSelectGroup: (groupId: number) => void;
   onError: (message: string) => void;
 }) {
   const [view, setView] = useState<EntityView>("default");
@@ -96,6 +100,8 @@ export function EntityList(props: {
       cancelled = true;
     };
   }, [props.campaignId, props.category, view, props.query, props.refreshKey]);
+
+  const searching = props.query.trim().length >= 2;
 
   const rows = useMemo<Row[]>(() => {
     if (!data) return [];
@@ -117,11 +123,26 @@ export function EntityList(props: {
       members.sort(order);
       result.push({ kind: "group", group: groups.get(groupId)!, members });
     }
+    // Groups with nothing to show here (empty, or all versions hidden) still
+    // appear in the Current view, so they can be opened and filled.
+    if (view === "default" && !searching) {
+      for (const group of data.groups) {
+        if (!byGroup.has(group.id)) result.push({ kind: "group", group, members: [] });
+      }
+    }
     // A group sorts by its best member, or by its label when sorting by name.
-    const lead = (row: Row): EntityListItem =>
-      row.kind === "entity" ? row.entity : sort === "name" ? { ...row.members[0]!, name: row.group.label } : row.members[0]!;
+    const placeholder = (group: GroupInfo): EntityListItem => ({
+      id: -group.id, category: group.category, name: group.label, status: "active", origin: "manual", group_id: group.id,
+      group_source: "manual", possible_duplicate_of: null, has_description: 0, live_mention_count: -1, is_orphaned: 0,
+      first_appearance: null, image_count: 0, created_at: "", alias_text: null,
+    });
+    const lead = (row: Row): EntityListItem => {
+      if (row.kind === "entity") return row.entity;
+      const first = row.members[0] ?? placeholder(row.group);
+      return sort === "name" ? { ...first, name: row.group.label } : first;
+    };
     return result.sort((a, b) => order(lead(a), lead(b)));
-  }, [data, sort]);
+  }, [data, sort, view, searching]);
 
   const toggle = (groupId: number) =>
     setCollapsed((current) => {
@@ -131,12 +152,10 @@ export function EntityList(props: {
       return next;
     });
 
-  const searching = props.query.trim().length >= 2;
-
   const renderEntity = (entity: EntityListItem, nested = false) => (
     <li key={entity.id}>
       <button
-        className={`entity-row${nested ? " entity-row--nested" : ""}${entity.id === props.selectedId ? " entity-row--selected" : ""}`}
+        className={`entity-row${nested ? " entity-row--nested" : ""}${props.selected?.kind === "entity" && props.selected.id === entity.id ? " entity-row--selected" : ""}`}
         onClick={() => props.onSelect(entity.id)}
       >
         <span className="entity-row__name">
@@ -224,16 +243,29 @@ export function EntityList(props: {
             renderEntity(row.entity)
           ) : (
             <li key={`group-${row.group.id}`} className="group">
-              <button className="group__header" aria-expanded={!collapsed.has(row.group.id)} onClick={() => toggle(row.group.id)}>
-                <span aria-hidden="true">{collapsed.has(row.group.id) ? "▸" : "▾"}</span>
-                <span className="entity-row__name">{row.group.label}</span>
-                {row.group.origin === "suggested" && (
-                  <span className="badge" title="Grouped automatically by sync">
-                    suggested
+              <div
+                className={`group__header${props.selected?.kind === "group" && props.selected.id === row.group.id ? " entity-row--selected" : ""}`}
+              >
+                <button
+                  className="group__toggle"
+                  aria-expanded={!collapsed.has(row.group.id)}
+                  aria-label={collapsed.has(row.group.id) ? "Show versions" : "Hide versions"}
+                  onClick={() => toggle(row.group.id)}
+                >
+                  {collapsed.has(row.group.id) ? "▸" : "▾"}
+                </button>
+                <button className="group__open" title="Open this group" onClick={() => props.onSelectGroup(row.group.id)}>
+                  <span className="entity-row__name">{row.group.label}</span>
+                  {row.group.origin === "suggested" && (
+                    <span className="badge" title="Grouped automatically by sync">
+                      suggested
+                    </span>
+                  )}
+                  <span className="entity-row__count" title="Versions shown here">
+                    {row.members.length}
                   </span>
-                )}
-                <span className="entity-row__count">{row.members.length}</span>
-              </button>
+                </button>
+              </div>
               {!collapsed.has(row.group.id) && <ul className="entity-rows">{row.members.map((m) => renderEntity(m, true))}</ul>}
             </li>
           ),

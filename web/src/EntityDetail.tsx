@@ -42,8 +42,17 @@ export function EntityDetail(props: {
   refreshKey: number;
   onChanged: () => void;
   onSelect: (entityId: number, category: Category) => void;
+  onSelectGroup: (groupId: number, category: Category) => void;
+  /** Called after this entry is deleted, so the parent can clear the selection. */
+  onDeleted: () => void;
 }) {
+  const [newAlias, setNewAlias] = useState("");
+  const [coverPickedGroup, setCoverPickedGroup] = useState(true);
   const [entity, setEntity] = useState<EntityDetailData | null>(null);
+  const [grouping, setGrouping] = useState(false);
+  const [groupLabel, setGroupLabel] = useState("");
+  const [linking, setLinking] = useState(false);
+  const [linkWholeGroup, setLinkWholeGroup] = useState(false);
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -93,6 +102,36 @@ export function EntityDetail(props: {
     setName(updated.name);
     if (resetDescription) setDescription(startingDescription(updated));
   };
+
+  /** Re-reads this entry after a change made through another endpoint (groups, links). */
+  const reload = async () => apply(await api.getEntity(entity.id), false);
+
+  const canDelete = entity.status === "dismissed" || entity.is_orphaned === 1 || entity.origin === "manual";
+  const isPlace = entity.category === "scene" || entity.category === "battlemap";
+  const otherKind: Category = entity.category === "scene" ? "battlemap" : "scene";
+
+  const remove = () => {
+    if (!window.confirm(`Delete "${entity.name}" permanently? Its names, mentions, links and images go with it.`)) return;
+    run(async () => {
+      await api.deleteEntity(entity.id);
+      props.onDeleted();
+    });
+  };
+
+  const linkTo = (otherId: number, otherIsGrouped: boolean) =>
+    run(async () => {
+      const mine = entity.category === "scene" ? "scene" : "battlemap";
+      const otherWhole = coverPickedGroup && otherIsGrouped;
+      await api.link({
+        sceneId: mine === "scene" ? entity.id : otherId,
+        battlemapId: mine === "battlemap" ? entity.id : otherId,
+        sceneWholeGroup: mine === "scene" ? linkWholeGroup : otherWhole,
+        battlemapWholeGroup: mine === "battlemap" ? linkWholeGroup : otherWhole,
+      });
+      setLinking(false);
+      setLinkWholeGroup(false);
+      await reload();
+    });
 
   const save = (changes: EntityChanges) =>
     run(async () => apply(await api.updateEntity(entity.id, changes), changes.description !== undefined));
@@ -183,6 +222,21 @@ export function EntityDetail(props: {
           <button className="secondary" disabled={saving} onClick={() => setMerging((open) => !open)}>
             Merge into…
           </button>
+          <button
+            className="secondary"
+            disabled={saving}
+            onClick={() => {
+              setGroupLabel(entity.group?.label ?? "");
+              setGrouping((open) => !open);
+            }}
+          >
+            Versions…
+          </button>
+          {isPlace && (
+            <button className="secondary" disabled={saving} onClick={() => setLinking((open) => !open)}>
+              Link {otherKind}…
+            </button>
+          )}
           {entity.status === "dismissed" ? (
             <button className="secondary" disabled={saving} onClick={() => save({ status: "active" })}>
               Restore
@@ -192,8 +246,76 @@ export function EntityDetail(props: {
               Dismiss
             </button>
           )}
+          {canDelete && (
+            <button className="secondary danger" disabled={saving} onClick={remove}>
+              Delete
+            </button>
+          )}
         </span>
       </div>
+
+      {grouping && (
+        <div className="action-box">
+          <p>
+            A group holds different versions of the same thing (another age, form or disguise). Each version keeps its own
+            description and images.
+          </p>
+          {entity.group && (
+            <div className="move-new">
+              <input aria-label="Group name" value={groupLabel} maxLength={200} onChange={(e) => setGroupLabel(e.target.value)} />
+              <button
+                disabled={saving || !groupLabel.trim() || groupLabel.trim() === entity.group.label}
+                onClick={() =>
+                  run(async () => {
+                    await api.updateGroup(entity.group!.id, { label: groupLabel });
+                    await reload();
+                  })
+                }
+              >
+                Rename group
+              </button>
+            </div>
+          )}
+          <EntityPicker
+            campaignId={entity.campaign_id}
+            category={entity.category}
+            excludeIds={[entity.id, ...(entity.group?.members.map((m) => m.id) ?? [])]}
+            placeholder={`Search for another version (${CATEGORY_LABELS[entity.category].toLowerCase()}s only)…`}
+            onPick={(other) =>
+              run(async () => {
+                const updated = await api.groupWith(entity.id, other.id);
+                apply(updated, false);
+                setGroupLabel(updated.group?.label ?? "");
+              })
+            }
+          />
+        </div>
+      )}
+
+      {linking && isPlace && (
+        <div className="action-box">
+          <p>
+            Link <strong>{entity.name}</strong> to a {otherKind}.
+          </p>
+          {entity.group && (
+            <label className="hint">
+              <input type="checkbox" checked={linkWholeGroup} onChange={(e) => setLinkWholeGroup(e.target.checked)} /> Link every
+              version in “{entity.group.label}”, including versions added later
+            </label>
+          )}
+          <label className="hint">
+            <input type="checkbox" checked={coverPickedGroup} onChange={(e) => setCoverPickedGroup(e.target.checked)} /> If the{" "}
+            {otherKind} I pick is in a group, link to all of its versions
+          </label>
+          <EntityPicker
+            campaignId={entity.campaign_id}
+            category={otherKind}
+            excludeIds={linkWholeGroup || coverPickedGroup ? [] : entity.linked.filter((l) => !l.via_group).map((l) => l.id)}
+            placeholder={`Search for a ${otherKind}…`}
+            onPick={(other) => linkTo(other.id, other.group_id !== null)}
+          />
+        </div>
+      )}
 
       {merging && (
         <div className="action-box">
@@ -229,15 +351,46 @@ export function EntityDetail(props: {
         </div>
       )}
 
-      {otherNames.length > 0 && (
-        <p className="detail-line">
-          <span className="detail-label">Also called</span> {otherNames.join(", ")}
-        </p>
-      )}
+      <div className="detail-line names">
+        <span className="detail-label">Also called</span>
+        {otherNames.map((alias) => (
+          <span key={alias} className="name-chip">
+            {alias}
+            <button
+              className="link-button"
+              disabled={saving}
+              aria-label={`Remove the name ${alias}`}
+              title="Remove this name. Mentions under it will no longer match this entry."
+              onClick={() => run(async () => apply(await api.removeAlias(entity.id, alias), false))}
+            >
+              ×
+            </button>
+          </span>
+        ))}
+        <input
+          className="name-add"
+          aria-label="Add another name"
+          placeholder="Add a name…"
+          value={newAlias}
+          maxLength={200}
+          onChange={(e) => setNewAlias(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key !== "Enter" || !newAlias.trim()) return;
+            run(async () => {
+              apply(await api.addAlias(entity.id, newAlias), false);
+              setNewAlias("");
+            });
+          }}
+        />
+      </div>
 
       {entity.group && (
         <p className="detail-line">
-          <span className="detail-label">Versions</span>{" "}
+          <span className="detail-label">Versions in</span>{" "}
+          <button className="link-button" title="Open the group" onClick={() => props.onSelectGroup(entity.group!.id, entity.category)}>
+            {entity.group.label}
+          </button>
+          {": "}
           {entity.group.members.map((m, i) => (
             <span key={m.id}>
               {i > 0 && ", "}
@@ -254,27 +407,58 @@ export function EntityDetail(props: {
             <span className="badge" title="Grouped automatically by sync">
               suggested
             </span>
-          )}
+          )}{" "}
+          <button
+            className="link-button"
+            disabled={saving}
+            title="Take this entry out of the group. Sync won't group it again."
+            onClick={() => run(async () => apply(await api.ungroup(entity.id), false))}
+          >
+            Remove from group
+          </button>
         </p>
       )}
 
       {entity.linked.length > 0 && (
-        <p className="detail-line">
-          <span className="detail-label">{entity.category === "scene" ? "Battlemaps" : "Scenes"}</span>{" "}
-          {entity.linked.map((l, i) => (
-            <span key={l.id}>
-              {i > 0 && ", "}
-              <button className="link-button" onClick={() => props.onSelect(l.id, l.category)}>
-                {l.name}
-              </button>{" "}
-              {l.origin === "suggested" && (
-                <span className="badge" title="Linked automatically by sync">
-                  suggested
-                </span>
-              )}
-            </span>
-          ))}
-        </p>
+        <div className="detail-line">
+          <span className="detail-label">{entity.category === "scene" ? "Battlemaps" : "Scenes"}</span>
+          <ul className="link-list">
+            {entity.linked.map((l) => (
+              <li key={`${l.link_id}-${l.id}`}>
+                <button className="link-button" onClick={() => props.onSelect(l.id, l.category)}>
+                  {l.name}
+                </button>{" "}
+                {l.via_group === 1 && (
+                  <span className="badge" title="This link covers a whole group of versions">
+                    whole group
+                  </span>
+                )}{" "}
+                {l.origin === "suggested" && (
+                  <span className="badge" title="Linked automatically by sync">
+                    suggested
+                  </span>
+                )}{" "}
+                <button
+                  className="link-button"
+                  disabled={saving}
+                  title={
+                    l.via_group === 1
+                      ? "Remove this link for every version it covers"
+                      : "Remove this link. Sync won't suggest it again."
+                  }
+                  onClick={() =>
+                    run(async () => {
+                      await api.unlink(l.link_id);
+                      await reload();
+                    })
+                  }
+                >
+                  Unlink
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
       )}
 
       <h3>Description</h3>
@@ -311,7 +495,7 @@ export function EntityDetail(props: {
       <h3>Mentions ({liveMentions.length})</h3>
       {liveMentions.length === 0 && <p className="empty">Nothing in the docs mentions this right now.</p>}
       {liveMentions.length > 1 && picked.size === 0 && (
-        <p className="hint">If some of these are about something else, tick them to move them to another entry.</p>
+        <p className="hint">If some of these are about something else, tick them to move them to another entry or remove them.</p>
       )}
       {picked.size > 0 && (
         <div className="action-box">
@@ -337,9 +521,24 @@ export function EntityDetail(props: {
             placeholder="…or search for an existing entry"
             onPick={(target) => move({ targetId: target.id })}
           />
-          <button className="link-button" onClick={() => setPicked(new Set())}>
-            Cancel
-          </button>
+          <div className="detail-actions">
+            <button
+              className="secondary danger"
+              disabled={saving}
+              title="For mentions that are simply wrong: the paragraph isn't about this entry or any other."
+              onClick={() =>
+                run(async () => {
+                  apply(await api.removeMentions(entity.id, [...picked]), false);
+                  setPicked(new Set());
+                })
+              }
+            >
+              Remove from this entry
+            </button>
+            <button className="secondary" onClick={() => setPicked(new Set())}>
+              Cancel
+            </button>
+          </div>
         </div>
       )}
       <ul className="excerpts">

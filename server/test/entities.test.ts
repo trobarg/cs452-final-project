@@ -261,4 +261,209 @@ describe("EntityService", () => {
     assert.deepEqual(service.search(campaignId, "  "), []);
     assert.deepEqual(service.search(campaignId, "100%"), []);
   });
+
+  test("entries added by hand are reviewed, never orphaned, and can be deleted", () => {
+    const made = service.create(campaignId, { name: "  Player handout map ", category: "item" });
+    assert.deepEqual([made.name, made.origin, made.status, made.is_orphaned], ["Player handout map", "manual", "active", 0]);
+    assert.deepEqual(made.aliases, ["Player handout map"]);
+    service.delete(made.id);
+    assert.throws(() => service.get(made.id), /doesn't exist/);
+    assert.throws(() => service.create(campaignId, { name: "  ", category: "item" }), /needs a name/);
+  });
+
+  test("delete is refused while the docs still mention an entry, and allowed once it's dismissed or orphaned", () => {
+    const mentioned = entity("portrait", "Khorda Bloodfist", { mentionIn: 0 });
+    assert.throws(() => service.delete(mentioned), /Dismiss it instead/);
+    service.update(mentioned, { status: "dismissed" });
+    assert.doesNotThrow(() => service.delete(mentioned));
+
+    const orphan = entity("portrait", "Cut Character");
+    assert.doesNotThrow(() => service.delete(orphan));
+  });
+
+  test("grouping by hand creates or joins a group; ungrouping is remembered as a rejection", () => {
+    const curtis = entity("portrait", "Curtis Aberdee", { mentionIn: 0 });
+    const uramaz = entity("portrait", "Uramaz the Terrible", { mentionIn: 1 });
+    const young = entity("portrait", "Young Curtis", { mentionIn: 1 });
+    const scene = entity("scene", "Adoras", { mentionIn: 1 });
+
+    const grouped = service.groupWith(uramaz, curtis);
+    assert.equal(grouped.group?.label, "Curtis Aberdee / Uramaz the Terrible");
+    assert.deepEqual([grouped.group?.origin, grouped.group_source, grouped.status], ["manual", "manual", "active"]);
+    assert.equal(service.groupWith(young, curtis).group?.members.length, 3);
+    assert.throws(() => service.groupWith(scene, curtis), /same category/);
+
+    const out = service.ungroup(young);
+    assert.deepEqual([out.group, out.group_source], [null, "manual"]);
+    assert.deepEqual(
+      db.prepare("SELECT kind, first_entity_id, second_entity_id FROM suggestion_rejection ORDER BY first_entity_id").all(),
+      [
+        { kind: "group", first_entity_id: curtis, second_entity_id: young },
+        { kind: "group", first_entity_id: uramaz, second_entity_id: young },
+      ],
+    );
+
+    // A group I made stays even with one version left, until I delete it.
+    service.ungroup(uramaz);
+    assert.equal(db.prepare("SELECT COUNT(*) FROM entity_group").pluck().get(), 1);
+    assert.deepEqual(service.get(curtis).group?.members.map((m) => m.name), ["Curtis Aberdee"]);
+
+    // Grouping a pair again by hand forgets its rejection.
+    service.groupWith(young, curtis);
+    assert.equal(
+      db.prepare("SELECT COUNT(*) FROM suggestion_rejection WHERE first_entity_id = ? AND second_entity_id = ?").pluck().get(curtis, young),
+      0,
+    );
+  });
+
+  test("a suggested group dissolves when one version is left, unless I've edited it", () => {
+    const make = (label: string) => {
+      const a = entity("portrait", `${label} A`, { mentionIn: 0 });
+      const b = entity("portrait", `${label} B`, { mentionIn: 1 });
+      const groupId = insertId("INSERT INTO entity_group (campaign_id, label, category, origin) VALUES (?, ?, 'portrait', 'suggested')", campaignId, label);
+      for (const id of [a, b]) db.prepare("UPDATE entity SET group_id = ?, group_source = 'suggested' WHERE id = ?").run(groupId, id);
+      return { a, b, groupId };
+    };
+    const untouched = make("Untouched");
+    service.ungroup(untouched.a);
+    assert.equal(db.prepare("SELECT COUNT(*) FROM entity_group WHERE id = ?").pluck().get(untouched.groupId), 0);
+    assert.equal(service.get(untouched.b).group_source, "none");
+
+    const renamed = make("Renamed");
+    assert.equal(service.updateGroup(renamed.groupId, { label: "Mine now" }).origin, "manual");
+    service.ungroup(renamed.a);
+    assert.equal(db.prepare("SELECT COUNT(*) FROM entity_group WHERE id = ?").pluck().get(renamed.groupId), 1);
+  });
+
+  test("groups can be created empty, filled, viewed and deleted; deleting only disassociates the members", () => {
+    const empty = service.createGroup(campaignId, { label: "Ravenscrest seasons", category: "scene" });
+    assert.deepEqual([empty.members, empty.origin], [[], "manual"]);
+    // The tab's list includes the empty group so it can be opened and filled.
+    assert.deepEqual(service.list(campaignId, "scene", "default").groups.map((g) => g.label), ["Ravenscrest seasons"]);
+
+    const winter = entity("scene", "Ravenscrest (winter)", { mentionIn: 0 });
+    const summer = entity("scene", "Ravenscrest (summer)", { mentionIn: 1 });
+    const portrait = entity("portrait", "Aleya", { mentionIn: 1 });
+    service.addToGroup(empty.id, winter);
+    const filled = service.addToGroup(empty.id, summer);
+    assert.deepEqual(filled.members.map((m) => [m.name, m.group_source, m.status]), [
+      ["Ravenscrest (summer)", "manual", "active"],
+      ["Ravenscrest (winter)", "manual", "active"],
+    ]);
+    // Each version carries the doc's appearance notes, so its description can be drafted from the group view.
+    assert.deepEqual(filled.members.map((m) => m.notes), [[], ["female half-orc"]]);
+    assert.throws(() => service.addToGroup(empty.id, portrait), /holds scenes/);
+
+    const other = service.createGroup(campaignId, { label: "Other", category: "scene" });
+    assert.throws(() => service.addToGroup(other.id, winter), /already in another group/);
+
+    service.deleteGroup(empty.id);
+    assert.deepEqual(
+      [service.get(winter).group, service.get(summer).group, service.get(winter).group_source],
+      [null, null, "manual"],
+    );
+    // The pair is remembered as "not versions", so sync won't regroup them.
+    assert.equal(
+      db.prepare("SELECT COUNT(*) FROM suggestion_rejection WHERE kind = 'group' AND first_entity_id = ? AND second_entity_id = ?").pluck().get(winter, summer),
+      1,
+    );
+    assert.throws(() => service.getGroup(empty.id), /doesn't exist/);
+  });
+
+  test("a group's view lists links made for the whole group, to entries or to other groups", () => {
+    const scenes = service.createGroup(campaignId, { label: "Ravenscrest seasons", category: "scene" });
+    const maps = service.createGroup(campaignId, { label: "Courtyard maps", category: "battlemap" });
+    const winter = entity("scene", "Ravenscrest (winter)", { mentionIn: 0 });
+    const snowy = entity("battlemap", "Courtyard (snow)", { mentionIn: 1 });
+    const crypt = entity("battlemap", "Crypt", { mentionIn: 1 });
+    service.addToGroup(scenes.id, winter);
+    service.addToGroup(maps.id, snowy);
+
+    service.link({ sceneId: winter, battlemapId: snowy, sceneWholeGroup: true, battlemapWholeGroup: true });
+    service.link({ sceneId: winter, battlemapId: crypt, sceneWholeGroup: true });
+    service.link({ sceneId: winter, battlemapId: crypt }); // entry-level: not a group link
+
+    assert.deepEqual(
+      service.getGroup(scenes.id).links.map((l) => [l.other_kind, l.other_name, l.other_category]),
+      [["group", "Courtyard maps", "battlemap"], ["entity", "Crypt", "battlemap"]],
+    );
+    assert.deepEqual(service.getGroup(maps.id).links.map((l) => [l.other_kind, l.other_name]), [["group", "Ravenscrest seasons"]]);
+    // Deleting a group takes its group-level links with it.
+    service.deleteGroup(maps.id);
+    assert.deepEqual(service.getGroup(scenes.id).links.map((l) => l.other_name), ["Crypt"]);
+  });
+
+  test("names can be added and removed directly; a name another entry uses is refused", () => {
+    const traitor = entity("portrait", "The Traitor", { mentionIn: 0 });
+    const other = entity("portrait", "Akrimon", { mentionIn: 1 });
+    assert.deepEqual(service.addAlias(traitor, " Ahtten-Rey ").aliases, ["Ahtten-Rey", "The Traitor"]);
+    assert.throws(() => service.addAlias(other, "ahtten rey"), /already goes by that name/);
+    assert.throws(() => service.removeAlias(traitor, "the traitor"), /current name/);
+    assert.deepEqual(service.removeAlias(traitor, "Ahtten-Rey").aliases, ["The Traitor"]);
+  });
+
+  test("wrong mentions can be removed outright", () => {
+    const khorda = entity("portrait", "Khorda Bloodfist", { mentionIn: 0 });
+    const wrong = insertId("INSERT INTO mention (entity_id, chunk_id, surface_text) VALUES (?, ?, 'Khorda')", khorda, chunkIds[1]);
+    assert.equal(service.removeMentions(khorda, [wrong]).live_mention_count, 1);
+    assert.throws(() => service.removeMentions(khorda, [wrong]), /don't belong/);
+  });
+
+  test("a group can be renamed, and recategorizing it moves every version", () => {
+    const angie = entity("creature", "Angie the Annis Hag", { mentionIn: 0 });
+    const nerian = entity("creature", "Nerian", { mentionIn: 1 });
+    const groupId = service.groupWith(angie, nerian).group!.id;
+
+    assert.equal(service.updateGroup(groupId, { label: "Angie (both forms)" }).label, "Angie (both forms)");
+    assert.equal(service.updateGroup(groupId, { category: "portrait" }).category, "portrait");
+    assert.deepEqual([service.get(angie).category, service.get(nerian).category], ["portrait", "portrait"]);
+    assert.throws(() => service.updateGroup(groupId, { label: " " }), /needs a name/);
+  });
+
+  test("links can join single entries or whole groups; unlinking a single pair is remembered", () => {
+    const wreck = entity("scene", "The Wreck", { mentionIn: 0 });
+    const deck = entity("battlemap", "Main deck", { mentionIn: 1 });
+    const hold = entity("battlemap", "Cargo hold", { mentionIn: 1 });
+    const portrait = entity("portrait", "Captain Lanrick", { mentionIn: 1 });
+    service.groupWith(deck, hold);
+
+    const direct = service.link({ sceneId: wreck, battlemapId: deck });
+    assert.throws(() => service.link({ sceneId: wreck, battlemapId: deck }), /already linked/);
+    assert.throws(() => service.link({ sceneId: portrait, battlemapId: deck }), /isn't a scene/);
+    assert.throws(() => service.link({ sceneId: wreck, battlemapId: deck, sceneWholeGroup: true }), /isn't in a group/);
+
+    const viaGroup = service.link({ sceneId: wreck, battlemapId: deck, battlemapWholeGroup: true });
+    assert.deepEqual(
+      service.get(wreck).linked.map((l) => [l.name, l.via_group, l.link_id]),
+      [["Cargo hold", 1, viaGroup], ["Main deck", 0, direct], ["Main deck", 1, viaGroup]],
+    );
+
+    service.unlink(direct);
+    assert.deepEqual(db.prepare("SELECT kind, first_entity_id, second_entity_id FROM suggestion_rejection WHERE kind = 'link'").all(), [
+      { kind: "link", first_entity_id: wreck, second_entity_id: deck },
+    ]);
+    // Removing the group link leaves nothing linked, and records no per-pair rejection.
+    service.unlink(viaGroup);
+    assert.deepEqual(service.get(wreck).linked, []);
+    assert.equal(db.prepare("SELECT COUNT(*) FROM suggestion_rejection WHERE kind = 'link'").pluck().get(), 1);
+
+    // Linking the pair again by hand forgets the rejection.
+    service.link({ sceneId: wreck, battlemapId: deck });
+    assert.equal(db.prepare("SELECT COUNT(*) FROM suggestion_rejection WHERE kind = 'link'").pluck().get(), 0);
+  });
+
+  test("the API exposes add, delete, group and link", async () => {
+    const app = buildApp(db, { logger: false });
+    const scene = (await app.inject({ method: "POST", url: `/api/campaigns/${campaignId}/entities`, payload: { name: "The Wreck", category: "scene" } })).json();
+    const map = (await app.inject({ method: "POST", url: `/api/campaigns/${campaignId}/entities`, payload: { name: "Main deck", category: "battlemap" } })).json();
+    const linked = await app.inject({ method: "POST", url: "/api/links", payload: { sceneId: scene.id, battlemapId: map.id } });
+    assert.equal(linked.statusCode, 201);
+    const again = await app.inject({ method: "POST", url: "/api/links", payload: { sceneId: scene.id, battlemapId: map.id } });
+    assert.deepEqual([again.statusCode, again.json().error], [409, "Those two are already linked."]);
+    assert.equal((await app.inject({ method: "DELETE", url: `/api/links/${linked.json().id}` })).statusCode, 204);
+    assert.equal((await app.inject({ method: "DELETE", url: `/api/entities/${map.id}` })).statusCode, 204);
+    const ungroup = await app.inject({ method: "POST", url: `/api/entities/${scene.id}/ungroup` });
+    assert.deepEqual([ungroup.statusCode, ungroup.json().error], [409, "This entry isn't in a group."]);
+    await app.close();
+  });
 });

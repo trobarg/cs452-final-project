@@ -131,4 +131,198 @@ export function registerEntityRoutes(app: FastifyInstance, entities: EntityServi
       return entities.moveMentions(request.params.entityId, mentionIds, target);
     },
   );
+
+  // --- adding and deleting ---------------------------------------------------
+
+  app.post<{ Params: { campaignId: number }; Body: { name: string; category: Category } }>(
+    "/api/campaigns/:campaignId/entities",
+    {
+      schema: {
+        params: idParam("campaignId"),
+        body: {
+          type: "object",
+          required: ["name", "category"],
+          additionalProperties: false,
+          properties: {
+            name: { type: "string", minLength: 1, maxLength: 200 },
+            category: { type: "string", enum: [...CATEGORIES] },
+          },
+        },
+      },
+    },
+    async (request, reply) => reply.code(201).send(entities.create(request.params.campaignId, request.body)),
+  );
+
+  app.delete<{ Params: { entityId: number } }>(
+    "/api/entities/:entityId",
+    { schema: { params: idParam("entityId") } },
+    async (request, reply) => {
+      entities.delete(request.params.entityId);
+      return reply.code(204).send();
+    },
+  );
+
+  // --- groups (versions) -----------------------------------------------------
+
+  app.post<{ Params: { entityId: number }; Body: { otherId: number } }>(
+    "/api/entities/:entityId/group",
+    {
+      schema: {
+        params: idParam("entityId"),
+        body: {
+          type: "object",
+          required: ["otherId"],
+          additionalProperties: false,
+          properties: { otherId: { type: "integer", minimum: 1 } },
+        },
+      },
+    },
+    async (request) => entities.groupWith(request.params.entityId, request.body.otherId),
+  );
+
+  app.post<{ Params: { entityId: number } }>(
+    "/api/entities/:entityId/ungroup",
+    { schema: { params: idParam("entityId") } },
+    async (request) => entities.ungroup(request.params.entityId),
+  );
+
+  app.patch<{ Params: { groupId: number }; Body: { label?: string; category?: Category } }>(
+    "/api/groups/:groupId",
+    {
+      schema: {
+        params: idParam("groupId"),
+        body: {
+          type: "object",
+          additionalProperties: false,
+          minProperties: 1,
+          properties: {
+            label: { type: "string", maxLength: 200 },
+            category: { type: "string", enum: [...CATEGORIES] },
+          },
+        },
+      },
+    },
+    async (request) => entities.updateGroup(request.params.groupId, request.body),
+  );
+
+  // --- scene <-> battlemap links ---------------------------------------------
+
+  app.post<{ Body: { sceneId: number; battlemapId: number; sceneWholeGroup?: boolean; battlemapWholeGroup?: boolean } }>(
+    "/api/links",
+    {
+      schema: {
+        body: {
+          type: "object",
+          required: ["sceneId", "battlemapId"],
+          additionalProperties: false,
+          properties: {
+            sceneId: { type: "integer", minimum: 1 },
+            battlemapId: { type: "integer", minimum: 1 },
+            sceneWholeGroup: { type: "boolean" },
+            battlemapWholeGroup: { type: "boolean" },
+          },
+        },
+      },
+    },
+    async (request, reply) => reply.code(201).send({ id: entities.link(request.body) }),
+  );
+
+  app.delete<{ Params: { linkId: number } }>(
+    "/api/links/:linkId",
+    { schema: { params: idParam("linkId") } },
+    async (request, reply) => {
+      entities.unlink(request.params.linkId);
+      return reply.code(204).send();
+    },
+  );
+
+  // --- groups on their own ---------------------------------------------------
+
+  app.get<{ Params: { groupId: number } }>(
+    "/api/groups/:groupId",
+    { schema: { params: idParam("groupId") } },
+    async (request) => entities.getGroup(request.params.groupId),
+  );
+
+  app.post<{ Params: { campaignId: number }; Body: { label: string; category: Category } }>(
+    "/api/campaigns/:campaignId/groups",
+    {
+      schema: {
+        params: idParam("campaignId"),
+        body: {
+          type: "object",
+          required: ["label", "category"],
+          additionalProperties: false,
+          properties: {
+            label: { type: "string", minLength: 1, maxLength: 200 },
+            category: { type: "string", enum: [...CATEGORIES] },
+          },
+        },
+      },
+    },
+    async (request, reply) => reply.code(201).send(entities.createGroup(request.params.campaignId, request.body)),
+  );
+
+  app.delete<{ Params: { groupId: number } }>(
+    "/api/groups/:groupId",
+    { schema: { params: idParam("groupId") } },
+    async (request, reply) => {
+      entities.deleteGroup(request.params.groupId);
+      return reply.code(204).send();
+    },
+  );
+
+  app.post<{ Params: { groupId: number }; Body: { entityId: number } }>(
+    "/api/groups/:groupId/members",
+    {
+      schema: {
+        params: idParam("groupId"),
+        body: {
+          type: "object",
+          required: ["entityId"],
+          additionalProperties: false,
+          properties: { entityId: { type: "integer", minimum: 1 } },
+        },
+      },
+    },
+    async (request) => entities.addToGroup(request.params.groupId, request.body.entityId),
+  );
+
+  // --- names and mentions ----------------------------------------------------
+
+  const aliasBody = {
+    type: "object",
+    required: ["alias"],
+    additionalProperties: false,
+    properties: { alias: { type: "string", minLength: 1, maxLength: 200 } },
+  };
+
+  app.post<{ Params: { entityId: number }; Body: { alias: string } }>(
+    "/api/entities/:entityId/aliases",
+    { schema: { params: idParam("entityId"), body: aliasBody } },
+    async (request) => entities.addAlias(request.params.entityId, request.body.alias),
+  );
+
+  // The name travels in the body, since names can contain characters that are awkward in a URL.
+  app.post<{ Params: { entityId: number }; Body: { alias: string } }>(
+    "/api/entities/:entityId/aliases/remove",
+    { schema: { params: idParam("entityId"), body: aliasBody } },
+    async (request) => entities.removeAlias(request.params.entityId, request.body.alias),
+  );
+
+  app.post<{ Params: { entityId: number }; Body: { mentionIds: number[] } }>(
+    "/api/entities/:entityId/remove-mentions",
+    {
+      schema: {
+        params: idParam("entityId"),
+        body: {
+          type: "object",
+          required: ["mentionIds"],
+          additionalProperties: false,
+          properties: { mentionIds: { type: "array", minItems: 1, maxItems: 500, items: { type: "integer", minimum: 1 } } },
+        },
+      },
+    },
+    async (request) => entities.removeMentions(request.params.entityId, request.body.mentionIds),
+  );
 }

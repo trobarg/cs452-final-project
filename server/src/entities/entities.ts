@@ -42,6 +42,31 @@ export interface GroupInfo {
   origin: "suggested" | "manual";
 }
 
+/** A group viewed on its own: its versions and the links made for the whole group. */
+export interface GroupDetail extends GroupInfo {
+  campaign_id: number;
+  members: {
+    id: number;
+    name: string;
+    status: EntityStatus;
+    description: string;
+    group_source: "none" | "suggested" | "manual";
+    live_mention_count: number;
+    is_orphaned: number;
+    image_count: number;
+    /** Distinct appearance notes from paragraphs still in the docs. */
+    notes: string[];
+  }[];
+  links: {
+    link_id: number;
+    origin: "suggested" | "manual";
+    other_kind: "entity" | "group";
+    other_id: number;
+    other_name: string;
+    other_category: Category;
+  }[];
+}
+
 export interface EntityList {
   entities: EntityListItem[];
   /** Groups that have at least one member in `entities`. */
@@ -70,7 +95,7 @@ export interface EntityDetail extends EntityListItem {
   group: (GroupInfo & { members: { id: number; name: string }[] }) | null;
   possibleDuplicate: { id: number; name: string; category: Category } | null;
   /** Scenes or battlemaps linked to this entity, directly or through a group. */
-  linked: { id: number; name: string; category: Category; via_group: number; origin: string }[];
+  linked: { link_id: number; id: number; name: string; category: Category; via_group: number; origin: string }[];
 }
 
 export interface EntityChanges {
@@ -224,12 +249,10 @@ export class EntityService {
       entities = entities.flatMap((e) => (matches.has(e.id) ? [{ ...e, match: matches.get(e.id) }] : []));
     }
 
-    const groupIds = [...new Set(entities.flatMap((e) => (e.group_id === null ? [] : [e.group_id])))];
-    const groups = groupIds.length
-      ? (this.db
-          .prepare(`SELECT id, label, category, origin FROM entity_group WHERE id IN (${groupIds.map(() => "?").join(",")})`)
-          .all(...groupIds) as GroupInfo[])
-      : [];
+    // Every group in this category, including empty ones I've made; the UI decides which to show.
+    const groups = this.db
+      .prepare("SELECT id, label, category, origin FROM entity_group WHERE campaign_id = ? AND category = ? ORDER BY label COLLATE NOCASE")
+      .all(campaignId, category) as GroupInfo[];
 
     const count = (v: EntityView) =>
       this.db
@@ -287,10 +310,10 @@ export class EntityService {
       base.category === "scene" || base.category === "battlemap"
         ? (this.db
             .prepare(
-              `SELECT e.id, e.name, e.category, MIN(p.via_group) AS via_group, MIN(p.origin) AS origin
+              `SELECT p.link_id, e.id, e.name, e.category, p.via_group, p.origin
                  FROM linked_entity_pair p JOIN entity e ON e.id = p.${theirs}
                 WHERE p.${mine} = ?
-                GROUP BY e.id ORDER BY e.name COLLATE NOCASE`,
+                ORDER BY e.name COLLATE NOCASE, p.via_group`,
             )
             .all(entityId) as EntityDetail["linked"])
         : [];
@@ -346,13 +369,17 @@ export class EntityService {
   }
 
   /** Finds entities by name or alias across all categories, for the merge and move pickers. */
-  search(campaignId: number, query: string, limit = 12): { id: number; name: string; category: Category; status: EntityStatus }[] {
+  search(
+    campaignId: number,
+    query: string,
+    limit = 12,
+  ): { id: number; name: string; category: Category; status: EntityStatus; group_id: number | null }[] {
     this.requireCampaign(campaignId);
     const needle = normalizeName(query);
     if (!needle) return [];
     return this.db
       .prepare(
-        `SELECT DISTINCT e.id, e.name, e.category, e.status
+        `SELECT DISTINCT e.id, e.name, e.category, e.status, e.group_id
            FROM entity e JOIN entity_alias a ON a.entity_id = e.id
           WHERE e.campaign_id = ? AND a.normalized LIKE ? ESCAPE '\\'
           ORDER BY (a.normalized = ?) DESC, e.name COLLATE NOCASE
@@ -483,10 +510,352 @@ export class EntityService {
     return { source: this.get(entityId), target: this.get(targetId) };
   }
 
+  /** Adds an entry by hand. It has no doc mentions, so it's never orphaned. */
+  create(campaignId: number, input: { name: string; category: Category }): EntityDetail {
+    this.requireCampaign(campaignId);
+    const name = input.name.trim();
+    if (!name || !normalizeName(name)) throw badRequest("The entry needs a name.");
+    const id = this.db.transaction(() => {
+      const entityId = Number(
+        this.db
+          .prepare("INSERT INTO entity (campaign_id, category, name, origin, status) VALUES (?, ?, ?, 'manual', 'active')")
+          .run(campaignId, input.category, name).lastInsertRowid,
+      );
+      this.db.prepare("INSERT INTO entity_alias (entity_id, alias, normalized) VALUES (?, ?, ?)").run(entityId, name, normalizeName(name));
+      return entityId;
+    })();
+    return this.get(id);
+  }
+
+  /**
+   * Permanently removes an entry with its names, mentions, links and images.
+   * Unlike dismissing, nothing remembers it: if the docs still mention it, the
+   * next sync of those paragraphs can create it again. So it's only allowed
+   * for entries that are dismissed, orphaned or added by hand.
+   */
+  delete(entityId: number): void {
+    const entity = this.get(entityId);
+    if (entity.status !== "dismissed" && !entity.is_orphaned && entity.origin !== "manual") {
+      throw conflict("The docs still mention this entry, so deleting it wouldn't last. Dismiss it instead.");
+    }
+    this.db.transaction(() => {
+      this.db.prepare("DELETE FROM entity WHERE id = ?").run(entityId);
+      if (entity.group_id !== null) this.dissolveIfTooSmall(entity.group_id);
+    })();
+  }
+
+  /**
+   * "These are versions of the same thing": puts two entries in one group,
+   * creating it if neither has one. Both are marked as grouped by hand, which
+   * sync never undoes, and any earlier rejection of the pair is forgotten.
+   */
+  groupWith(entityId: number, otherId: number): EntityDetail {
+    if (entityId === otherId) throw badRequest("Choose a different entry to group with.");
+    const a = this.requireEntity(entityId);
+    const b = this.requireEntity(otherId);
+    if (a.campaign_id !== b.campaign_id) throw badRequest("Entries in different campaigns can't be grouped.");
+    if (a.category !== b.category) {
+      throw conflict(`Versions must be in the same category. "${b.name}" is a ${b.category}; change one of them first.`);
+    }
+    if (a.group_id !== null && b.group_id !== null) {
+      if (a.group_id === b.group_id) return this.get(entityId);
+      throw conflict("Both entries are already in different groups. Remove one from its group first.");
+    }
+
+    this.db.transaction(() => {
+      const groupId =
+        a.group_id ??
+        b.group_id ??
+        Number(
+          this.db
+            .prepare("INSERT INTO entity_group (campaign_id, label, category, origin) VALUES (?, ?, ?, 'manual')")
+            .run(a.campaign_id, `${b.name} / ${a.name}`, a.category).lastInsertRowid,
+        );
+      const join = this.db.prepare(
+        "UPDATE entity SET group_id = ?, group_source = 'manual', status = CASE status WHEN 'new' THEN 'active' ELSE status END WHERE id = ?",
+      );
+      // Adding to a group sync suggested makes it mine, so it no longer dissolves on its own.
+      this.db.prepare("UPDATE entity_group SET origin = 'manual' WHERE id = ?").run(groupId);
+      join.run(groupId, entityId);
+      join.run(groupId, otherId);
+      const [low, high] = entityId < otherId ? [entityId, otherId] : [otherId, entityId];
+      this.db
+        .prepare("DELETE FROM suggestion_rejection WHERE kind = 'group' AND first_entity_id = ? AND second_entity_id = ?")
+        .run(low, high);
+    })();
+    return this.get(entityId);
+  }
+
+  /**
+   * Takes an entry out of its group. The decision is remembered two ways: the
+   * entry is marked as ungrouped by hand, and each pairing with a remaining
+   * member is recorded as rejected, so sync won't suggest it again.
+   */
+  ungroup(entityId: number): EntityDetail {
+    const entity = this.requireEntity(entityId);
+    if (entity.group_id === null) throw conflict("This entry isn't in a group.");
+    const groupId = entity.group_id;
+
+    this.db.transaction(() => {
+      const others = this.db.prepare("SELECT id FROM entity WHERE group_id = ? AND id <> ?").pluck().all(groupId, entityId) as number[];
+      const reject = this.db.prepare(
+        `INSERT OR IGNORE INTO suggestion_rejection (campaign_id, kind, first_entity_id, second_entity_id) VALUES (?, 'group', ?, ?)`,
+      );
+      for (const other of others) reject.run(entity.campaign_id, Math.min(entityId, other), Math.max(entityId, other));
+      this.db.prepare("UPDATE entity SET group_id = NULL, group_source = 'manual' WHERE id = ?").run(entityId);
+      this.dissolveIfTooSmall(groupId);
+    })();
+    return this.get(entityId);
+  }
+
+  /** Renames a group, or moves the whole group (every version) to another category. */
+  updateGroup(groupId: number, changes: { label?: string; category?: Category }): GroupInfo {
+    const group = this.db.prepare("SELECT id, label, category, origin FROM entity_group WHERE id = ?").get(groupId) as GroupInfo | undefined;
+    if (!group) throw notFound("That group doesn't exist.");
+    this.db.transaction(() => {
+      if (changes.label !== undefined) {
+        const label = changes.label.trim();
+        if (!label) throw badRequest("The group needs a name.");
+        this.db.prepare("UPDATE entity_group SET label = ?, origin = 'manual' WHERE id = ?").run(label, groupId);
+      }
+      if (changes.category !== undefined && changes.category !== group.category) {
+        const linked = this.db
+          .prepare(
+            `SELECT 1 FROM scene_battlemap_link l
+              WHERE l.scene_group_id = @group OR l.battlemap_group_id = @group
+                 OR l.scene_entity_id IN (SELECT id FROM entity WHERE group_id = @group)
+                 OR l.battlemap_entity_id IN (SELECT id FROM entity WHERE group_id = @group) LIMIT 1`,
+          )
+          .get({ group: groupId });
+        if (linked) throw conflict("This group or one of its versions has scene or battlemap links. Remove them before changing its category.");
+        // The composite foreign key cascades the new category to every member.
+        this.db.prepare("UPDATE entity_group SET category = ?, origin = 'manual' WHERE id = ?").run(changes.category, groupId);
+      }
+    })();
+    return this.db.prepare("SELECT id, label, category, origin FROM entity_group WHERE id = ?").get(groupId) as GroupInfo;
+  }
+
+  /**
+   * Links a scene to a battlemap. With `wholeGroup`, that end is the entry's
+   * whole group (every version, including ones added later) instead of the
+   * single entry. An earlier rejection of the pair is forgotten.
+   */
+  link(input: { sceneId: number; battlemapId: number; sceneWholeGroup?: boolean; battlemapWholeGroup?: boolean }): number {
+    const scene = this.requireEntity(input.sceneId);
+    const battlemap = this.requireEntity(input.battlemapId);
+    if (scene.category !== "scene") throw badRequest(`"${scene.name}" isn't a scene.`);
+    if (battlemap.category !== "battlemap") throw badRequest(`"${battlemap.name}" isn't a battlemap.`);
+    if (scene.campaign_id !== battlemap.campaign_id) throw badRequest("Entries in different campaigns can't be linked.");
+
+    const sceneGroup = input.sceneWholeGroup ? scene.group_id : null;
+    const battlemapGroup = input.battlemapWholeGroup ? battlemap.group_id : null;
+    if (input.sceneWholeGroup && sceneGroup === null) throw badRequest(`"${scene.name}" isn't in a group.`);
+    if (input.battlemapWholeGroup && battlemapGroup === null) throw badRequest(`"${battlemap.name}" isn't in a group.`);
+
+    return this.db.transaction(() => {
+      try {
+        const linkId = Number(
+          this.db
+            .prepare(
+              `INSERT INTO scene_battlemap_link
+                 (campaign_id, scene_entity_id, scene_group_id, battlemap_entity_id, battlemap_group_id, origin)
+               VALUES (?, ?, ?, ?, ?, 'manual')`,
+            )
+            .run(
+              scene.campaign_id,
+              sceneGroup === null ? scene.id : null,
+              sceneGroup,
+              battlemapGroup === null ? battlemap.id : null,
+              battlemapGroup,
+            ).lastInsertRowid,
+        );
+        this.db
+          .prepare("DELETE FROM suggestion_rejection WHERE kind = 'link' AND first_entity_id = ? AND second_entity_id = ?")
+          .run(scene.id, battlemap.id);
+        return linkId;
+      } catch (err) {
+        if (err instanceof Error && "code" in err && err.code === "SQLITE_CONSTRAINT_UNIQUE") {
+          throw conflict("Those two are already linked.");
+        }
+        throw err;
+      }
+    })();
+  }
+
+  /**
+   * Removes a link. For a link between two single entries, the pair is
+   * recorded as rejected so sync doesn't suggest it again.
+   */
+  unlink(linkId: number): void {
+    const link = this.db
+      .prepare("SELECT campaign_id, scene_entity_id, battlemap_entity_id FROM scene_battlemap_link WHERE id = ?")
+      .get(linkId) as { campaign_id: number; scene_entity_id: number | null; battlemap_entity_id: number | null } | undefined;
+    if (!link) throw notFound("That link doesn't exist.");
+    this.db.transaction(() => {
+      this.db.prepare("DELETE FROM scene_battlemap_link WHERE id = ?").run(linkId);
+      if (link.scene_entity_id !== null && link.battlemap_entity_id !== null) {
+        this.db
+          .prepare(
+            `INSERT OR IGNORE INTO suggestion_rejection (campaign_id, kind, first_entity_id, second_entity_id)
+             VALUES (?, 'link', ?, ?)`,
+          )
+          .run(link.campaign_id, link.scene_entity_id, link.battlemap_entity_id);
+      }
+    })();
+  }
+
   /** A group needs at least two versions; with fewer it's removed and its last member ungrouped. */
   private dissolveIfTooSmall(groupId: number): void {
     const members = this.db.prepare("SELECT COUNT(*) FROM entity WHERE group_id = ?").pluck().get(groupId) as number;
-    if (members < 2) this.db.prepare("DELETE FROM entity_group WHERE id = ?").run(groupId);
+    // Only groups sync made go away on their own. Ones I made or edited stay until I delete them.
+    if (members < 2) this.db.prepare("DELETE FROM entity_group WHERE id = ? AND origin = 'suggested'").run(groupId);
+  }
+
+  // --- groups as things in their own right --------------------------------------
+
+  getGroup(groupId: number): GroupDetail {
+    const group = this.db.prepare("SELECT id, campaign_id, label, category, origin FROM entity_group WHERE id = ?").get(groupId) as
+      | (GroupInfo & { campaign_id: number })
+      | undefined;
+    if (!group) throw notFound("That group doesn't exist.");
+
+    const rows = this.db
+      .prepare(
+        `SELECT id, name, status, description, group_source, live_mention_count, is_orphaned, image_count
+           FROM entity_summary WHERE group_id = ? ORDER BY name COLLATE NOCASE`,
+      )
+      .all(groupId) as Omit<GroupDetail["members"][number], "notes">[];
+    // The doc's appearance notes for each version, so its description can be drafted here too.
+    const notesFor = this.db
+      .prepare(
+        `SELECT m.appearance_notes FROM mention m JOIN chunk c ON c.id = m.chunk_id
+          WHERE m.entity_id = ? AND c.removed_sync_id IS NULL AND m.appearance_notes <> ''
+          ORDER BY c.document_id, c.position`,
+      )
+      .pluck();
+    const members = rows.map((row) => ({ ...row, notes: [...new Set(notesFor.all(row.id) as string[])] }));
+
+    // Links made at the group level (covering every version). The other end is an entry or another group.
+    const links = this.db
+      .prepare(
+        `SELECT l.id AS link_id, l.origin,
+                CASE WHEN coalesce(oe.id, og.id) IS NULL THEN NULL WHEN oe.id IS NOT NULL THEN 'entity' ELSE 'group' END AS other_kind,
+                coalesce(oe.id, og.id) AS other_id,
+                coalesce(oe.name, og.label) AS other_name,
+                coalesce(oe.category, og.category) AS other_category
+           FROM scene_battlemap_link l
+           LEFT JOIN entity oe
+             ON oe.id = CASE WHEN l.scene_group_id = @group THEN l.battlemap_entity_id ELSE l.scene_entity_id END
+           LEFT JOIN entity_group og
+             ON og.id = CASE WHEN l.scene_group_id = @group THEN l.battlemap_group_id ELSE l.scene_group_id END
+          WHERE l.scene_group_id = @group OR l.battlemap_group_id = @group
+          ORDER BY other_name COLLATE NOCASE`,
+      )
+      .all({ group: groupId }) as GroupDetail["links"];
+
+    return { ...group, members, links };
+  }
+
+  /** Makes an empty group to add versions to. */
+  createGroup(campaignId: number, input: { label: string; category: Category }): GroupDetail {
+    this.requireCampaign(campaignId);
+    const label = input.label.trim();
+    if (!label) throw badRequest("The group needs a name.");
+    const id = Number(
+      this.db
+        .prepare("INSERT INTO entity_group (campaign_id, label, category, origin) VALUES (?, ?, ?, 'manual')")
+        .run(campaignId, label, input.category).lastInsertRowid,
+    );
+    return this.getGroup(id);
+  }
+
+  /** Adds an ungrouped entry to a group as another version. */
+  addToGroup(groupId: number, entityId: number): GroupDetail {
+    const group = this.getGroup(groupId);
+    const entity = this.requireEntity(entityId);
+    if (entity.campaign_id !== group.campaign_id) throw badRequest("That entry is in a different campaign.");
+    if (entity.group_id === groupId) return group;
+    if (entity.group_id !== null) throw conflict(`"${entity.name}" is already in another group. Remove it from that group first.`);
+    if (entity.category !== group.category) {
+      throw conflict(`This group holds ${group.category}s, and "${entity.name}" is a ${entity.category}. Change one of them first.`);
+    }
+    this.db.transaction(() => {
+      this.db
+        .prepare(
+          "UPDATE entity SET group_id = ?, group_source = 'manual', status = CASE status WHEN 'new' THEN 'active' ELSE status END WHERE id = ?",
+        )
+        .run(groupId, entityId);
+      this.db.prepare("UPDATE entity_group SET origin = 'manual' WHERE id = ?").run(groupId);
+      // Putting them together by hand overrides any earlier "not versions" decision.
+      for (const member of group.members) {
+        this.db
+          .prepare("DELETE FROM suggestion_rejection WHERE kind = 'group' AND first_entity_id = ? AND second_entity_id = ?")
+          .run(Math.min(entityId, member.id), Math.max(entityId, member.id));
+      }
+    })();
+    return this.getGroup(groupId);
+  }
+
+  /**
+   * Deletes a group. Its members are kept and simply stop being grouped. Each
+   * pairing among them is recorded as rejected so sync doesn't regroup them,
+   * and group-level links go away with the group.
+   */
+  deleteGroup(groupId: number): void {
+    const group = this.getGroup(groupId);
+    this.db.transaction(() => {
+      const reject = this.db.prepare(
+        "INSERT OR IGNORE INTO suggestion_rejection (campaign_id, kind, first_entity_id, second_entity_id) VALUES (?, 'group', ?, ?)",
+      );
+      const ids = group.members.map((m) => m.id).sort((a, b) => a - b);
+      for (let i = 0; i < ids.length; i++) {
+        for (let j = i + 1; j < ids.length; j++) reject.run(group.campaign_id, ids[i], ids[j]);
+      }
+      // The schema's trigger ungroups the members as the group is deleted.
+      this.db.prepare("DELETE FROM entity_group WHERE id = ?").run(groupId);
+    })();
+  }
+
+  // --- names and mentions -----------------------------------------------------
+
+  /** Adds another name for an entry, so mentions under that name attach to it. */
+  addAlias(entityId: number, alias: string): EntityDetail {
+    const entity = this.requireEntity(entityId);
+    const name = alias.trim();
+    const normalized = normalizeName(name);
+    if (!normalized) throw badRequest("The name needs at least one letter or number.");
+    const taken = this.db
+      .prepare(
+        `SELECT e.name FROM entity_alias a JOIN entity e ON e.id = a.entity_id
+          WHERE e.campaign_id = ? AND e.category = ? AND a.normalized = ? AND e.id <> ?`,
+      )
+      .pluck()
+      .get(entity.campaign_id, entity.category, normalized, entityId) as string | undefined;
+    if (taken) throw conflict(`"${taken}" already goes by that name. If they're the same thing, merge them instead.`);
+    this.db.prepare("INSERT OR IGNORE INTO entity_alias (entity_id, alias, normalized) VALUES (?, ?, ?)").run(entityId, name, normalized);
+    return this.get(entityId);
+  }
+
+  /** Removes one of an entry's other names. Its current name can't be removed. */
+  removeAlias(entityId: number, alias: string): EntityDetail {
+    const entity = this.requireEntity(entityId);
+    const normalized = normalizeName(alias);
+    if (normalized === normalizeName(entity.name)) throw badRequest("That's the entry's current name. Rename the entry instead.");
+    this.db.prepare("DELETE FROM entity_alias WHERE entity_id = ? AND normalized = ?").run(entityId, normalized);
+    return this.get(entityId);
+  }
+
+  /** Removes mentions that are simply wrong (the paragraph isn't about this entry). */
+  removeMentions(entityId: number, mentionIds: number[]): EntityDetail {
+    this.requireEntity(entityId);
+    if (mentionIds.length === 0) throw badRequest("Choose at least one mention to remove.");
+    this.db.transaction(() => {
+      const remove = this.db.prepare("DELETE FROM mention WHERE id = ? AND entity_id = ?");
+      let removed = 0;
+      for (const id of new Set(mentionIds)) removed += remove.run(id, entityId).changes;
+      if (removed !== new Set(mentionIds).size) throw badRequest("Some of those mentions don't belong to this entry.");
+    })();
+    return this.get(entityId);
   }
 
   private requireEntity(entityId: number) {

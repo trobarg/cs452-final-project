@@ -77,7 +77,7 @@ export interface EntityDetail extends EntityListItem {
   mentions: MentionDetail[];
   group: (GroupInfo & { members: { id: number; name: string }[] }) | null;
   possibleDuplicate: { id: number; name: string; category: Category } | null;
-  linked: { id: number; name: string; category: Category; via_group: number; origin: string }[];
+  linked: { link_id: number; id: number; name: string; category: Category; via_group: number; origin: string }[];
 }
 
 export interface EntityChanges {
@@ -92,6 +92,30 @@ export interface EntitySearchResult {
   name: string;
   category: Category;
   status: EntityStatus;
+  group_id: number | null;
+}
+
+export interface GroupDetail extends GroupInfo {
+  campaign_id: number;
+  members: {
+    id: number;
+    name: string;
+    status: EntityStatus;
+    description: string;
+    group_source: "none" | "suggested" | "manual";
+    live_mention_count: number;
+    is_orphaned: number;
+    image_count: number;
+    notes: string[];
+  }[];
+  links: {
+    link_id: number;
+    origin: "suggested" | "manual";
+    other_kind: "entity" | "group";
+    other_id: number;
+    other_name: string;
+    other_category: Category;
+  }[];
 }
 
 /** `matches` is only present while searching. */
@@ -160,6 +184,28 @@ export const api = {
   mergeEntity: (entityId: number, targetId: number) => post<EntityDetail>(`/api/entities/${entityId}/merge`, { targetId }),
   moveMentions: (entityId: number, mentionIds: number[], target: { newName: string } | { targetId: number }) =>
     post<{ source: EntityDetail; target: EntityDetail }>(`/api/entities/${entityId}/move-mentions`, { mentionIds, ...target }),
+
+  createEntity: (campaignId: number, name: string, category: Category) =>
+    post<EntityDetail>(`/api/campaigns/${campaignId}/entities`, { name, category }),
+  deleteEntity: (entityId: number) => request<null>(`/api/entities/${entityId}`, { method: "DELETE" }),
+  groupWith: (entityId: number, otherId: number) => post<EntityDetail>(`/api/entities/${entityId}/group`, { otherId }),
+  ungroup: (entityId: number) => post<EntityDetail>(`/api/entities/${entityId}/ungroup`),
+  updateGroup: (groupId: number, changes: { label?: string; category?: Category }) =>
+    request<GroupInfo>(`/api/groups/${groupId}`, { method: "PATCH", body: JSON.stringify(changes) }),
+  link: (input: { sceneId: number; battlemapId: number; sceneWholeGroup?: boolean; battlemapWholeGroup?: boolean }) =>
+    post<{ id: number }>("/api/links", input),
+  unlink: (linkId: number) => request<null>(`/api/links/${linkId}`, { method: "DELETE" }),
+
+  getGroup: (groupId: number) => request<GroupDetail>(`/api/groups/${groupId}`),
+  createGroup: (campaignId: number, label: string, category: Category) =>
+    post<GroupDetail>(`/api/campaigns/${campaignId}/groups`, { label, category }),
+  deleteGroup: (groupId: number) => request<null>(`/api/groups/${groupId}`, { method: "DELETE" }),
+  addToGroup: (groupId: number, entityId: number) => post<GroupDetail>(`/api/groups/${groupId}/members`, { entityId }),
+
+  addAlias: (entityId: number, alias: string) => post<EntityDetail>(`/api/entities/${entityId}/aliases`, { alias }),
+  removeAlias: (entityId: number, alias: string) => post<EntityDetail>(`/api/entities/${entityId}/aliases/remove`, { alias }),
+  removeMentions: (entityId: number, mentionIds: number[]) =>
+    post<EntityDetail>(`/api/entities/${entityId}/remove-mentions`, { mentionIds }),
 
   listDocuments: (campaignId: number) => request<DocumentSummary[]>(`/api/campaigns/${campaignId}/documents`),
   addDocument: (campaignId: number, url: string) =>
