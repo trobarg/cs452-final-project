@@ -6,4 +6,5 @@
 | 12/5/2026 | Reviewed and revised the spec (campaigns, doc lifecycle, views, suggested groups and links, exclusive-arc links); phase 1: project scaffold, SQL schema, schema tests | 1 |
 | 12/5/2026 | Reviewed phase 1; set up Google Cloud project and OAuth client; Google sign-in; phase 2 sync (fetch, chunk, hash, diff, doc lifecycle) tested on the Myridia doc | 3 |
 | 12/5–12/6/2026 | Phase 3: set up Claude API key; built entity extraction; trial runs and prompt/matching fixes; Opus vs. Haiku comparison; full extraction of the Myridia doc; reclassified portraits vs. creatures; spec additions (bulk descriptions, batch search) | 4 |
-| | **Total** | **10** |
+| 12/7/2026 | Collaboration: time with peers discussing final projects | 1 |
+| | **Total** | **11** |
