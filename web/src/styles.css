@@ -994,3 +994,245 @@ button.danger {
   color: var(--text);
   text-decoration: none;
 }
+
+/* --- Foundry export ---------------------------------------------------------- */
+
+.image-tile__foundry {
+  border: none;
+  border-top: 1px solid var(--border);
+  border-radius: 0;
+  background: transparent;
+  color: var(--ok);
+  font-size: 0.75rem;
+  padding: 4px 8px;
+  text-align: left;
+}
+
+.modal h3 {
+  font-size: 0.95rem;
+  margin: 18px 0 6px;
+}
+
+code {
+  font-size: 0.85em;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 0 4px;
+}
+
+/* --- toolbar icons ----------------------------------------------------------- */
+
+.with-icon {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.icon-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 6px 8px;
+}
+
+.icon-spin {
+  animation: icon-spin 1s linear infinite;
+}
+
+@keyframes icon-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .icon-spin {
+    animation: none;
+  }
+}
+
+/* --- title and campaign control --------------------------------------------- */
+
+.title-button {
+  background: none;
+  border: none;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  font-weight: 700;
+}
+
+.campaign-picker__control {
+  display: inline-flex;
+  align-items: stretch;
+}
+
+/* The menu and the gear join into a single control. */
+.campaign-picker__control select {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+.campaign-picker__control .icon-button {
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+  border-left: none;
+}
+
+/* --- campaign overview ------------------------------------------------------- */
+
+.overview h2 {
+  margin: 0 0 4px;
+  font-size: 1.3rem;
+}
+
+.progress-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.9rem;
+}
+
+.progress-table th,
+.progress-table td {
+  text-align: left;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+  font-weight: normal;
+}
+
+.progress-table thead th {
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+.progress-cell {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.progress-bar {
+  flex: 1;
+  min-width: 30px;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--border);
+  overflow: hidden;
+}
+
+.progress-bar span {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
+
+.overview-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 10px;
+}
+
+.overview-card {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+
+.overview-card__title {
+  font-weight: 600;
+  margin-bottom: 6px;
+}
+
+.overview-card__number {
+  font-size: 1.8rem;
+  font-weight: 700;
+  margin: 0 0 4px;
+}
+
+.overview-card .secondary {
+  margin: 4px 0 6px;
+}
+
+.overview-list {
+  list-style: none;
+  margin: 4px 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.overview-list--columns {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+}
+
+@media (max-width: 700px) {
+  .progress-table thead th:nth-child(n + 5),
+  .progress-table td:nth-child(n + 5) {
+    display: none;
+  }
+}
+
+/* --- dialog motion: rise slightly when opening, sink and fade when closing ---- */
+
+/* All dialog timings live here. Modal.tsx reads --backdrop-out to know when to
+   remove a closing dialog, so changing these is the only edit needed. */
+:root {
+  --dialog-in: 180ms; /* the dialog rising into place */
+  --backdrop-in: 240ms; /* the page darkening behind it */
+  --dialog-out: 180ms; /* the dialog sinking away */
+  --backdrop-out: 220ms; /* the page lightening again; the dialog is removed after this */
+  --dialog-rise: 10px; /* how far the dialog travels */
+}
+
+.modal-backdrop {
+  animation: backdrop-in var(--backdrop-in) ease-out;
+}
+
+.modal {
+  animation: modal-in var(--dialog-in) ease-out;
+}
+
+.modal-backdrop.is-closing {
+  animation: backdrop-out var(--backdrop-out) ease-in-out forwards;
+}
+
+.modal-backdrop.is-closing .modal {
+  animation: modal-out var(--dialog-out) ease-in forwards;
+}
+
+@keyframes backdrop-in {
+  from {
+    background: rgb(0 0 0 / 0%);
+  }
+}
+
+@keyframes backdrop-out {
+  to {
+    background: rgb(0 0 0 / 0%);
+  }
+}
+
+@keyframes modal-in {
+  from {
+    opacity: 0;
+    transform: translateY(var(--dialog-rise));
+  }
+}
+
+@keyframes modal-out {
+  to {
+    opacity: 0;
+    transform: translateY(var(--dialog-rise));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .modal-backdrop,
+  .modal {
+    animation: none;
+  }
+}

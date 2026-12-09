@@ -1,9 +1,13 @@
 import { useCallback, useEffect, useRef, useState, type SyntheticEvent } from "react";
 import { api, type Campaign, type Category, type GoogleStatus, type SyncResult, type TabCounts } from "./api.ts";
+import { CampaignSettings } from "./CampaignSettings.tsx";
 import { DocsPanel } from "./DocsPanel.tsx";
 import { EntityDetail } from "./EntityDetail.tsx";
 import { EntityList, type Selection } from "./EntityList.tsx";
 import { GroupDetail } from "./GroupDetail.tsx";
+import { DocIcon, GearIcon, SyncIcon } from "./icons.tsx";
+import { Modal, ModalHeader } from "./Modal.tsx";
+import { Overview } from "./Overview.tsx";
 
 const TABS: { id: Category; label: string }[] = [
   { id: "portrait", label: "Portraits" },
@@ -40,6 +44,7 @@ export function App() {
   const [error, setError] = useState<string | null>(null);
   const [docsOpen, setDocsOpen] = useState(false);
   const [adding, setAdding] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [syncNote, setSyncNote] = useState<string | null>(null);
   const syncingRef = useRef(false);
@@ -125,30 +130,53 @@ export function App() {
   return (
     <div className="app">
       <header className="toolbar">
-        <h1>Campaign Image Finder</h1>
+        <h1>
+          {/* The title goes back to the campaign overview. */}
+          <button className="title-button" title="Campaign overview" onClick={() => setSelected(null)}>
+            Campaign Image Finder
+          </button>
+        </h1>
         {campaigns.length > 0 && (
-          <label className="campaign-picker">
-            Campaign
-            <select
-              value={campaignId ?? ""}
-              onChange={(e) => (e.target.value === "new" ? setCreatingCampaign(true) : setCampaignId(Number(e.target.value)))}
-            >
-              {campaigns.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                </option>
-              ))}
-              <option value="new">New campaign…</option>
-            </select>
-          </label>
+          <div className="campaign-picker">
+            <label htmlFor="campaign-select">Campaign</label>
+            {/* The menu and its gear form one control, so the settings read as this campaign's. */}
+            <span className="campaign-picker__control">
+              <select
+                id="campaign-select"
+                value={campaignId ?? ""}
+                onChange={(e) => {
+                  if (e.target.value === "new") setCreatingCampaign(true);
+                  else setCampaignId(Number(e.target.value));
+                }}
+              >
+                {campaigns.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+                <option disabled>──────────</option>
+                <option value="new">New campaign…</option>
+              </select>
+              {campaign && (
+                <button
+                  className="secondary icon-button"
+                  aria-label={`Settings for ${campaign.name}`}
+                  title={`Settings for ${campaign.name}`}
+                  onClick={() => setSettingsOpen(true)}
+                >
+                  <GearIcon />
+                </button>
+              )}
+            </span>
+          </div>
         )}
         {campaign && (
           <>
-            <button className="secondary" onClick={() => setDocsOpen(true)}>
-              Docs
+            <button className="secondary with-icon" onClick={() => setDocsOpen(true)}>
+              <DocIcon /> Docs
             </button>
-            <button className="secondary" disabled={syncing} onClick={() => sync(false)}>
-              {syncing ? "Syncing…" : "Sync now"}
+            <button className="secondary with-icon" disabled={syncing} onClick={() => sync(false)}>
+              <SyncIcon spinning={syncing} /> {syncing ? "Syncing…" : "Sync now"}
             </button>
             <button className="secondary" onClick={() => setAdding(true)}>
               + Add entry
@@ -218,9 +246,15 @@ export function App() {
               onError={setError}
             />
             {selected === null ? (
-              <section className="entity-detail" aria-label="Details">
-                <p className="empty">Select an entry to see where the docs mention it and to describe it.</p>
-              </section>
+              <Overview
+                campaignId={campaign.id}
+                campaignName={campaign.name}
+                refreshKey={refreshKey}
+                onOpenEntity={openEntity}
+                onOpenTab={(category) => setTab(category)}
+                onOpenDocs={() => setDocsOpen(true)}
+                onChanged={refresh}
+              />
             ) : selected.kind === "group" ? (
               <GroupDetail
                 key={`group-${selected.id}`}
@@ -249,6 +283,27 @@ export function App() {
           {docsOpen && (
             <DocsPanel campaignId={campaign.id} campaignName={campaign.name} onClose={() => setDocsOpen(false)} onChanged={refresh} />
           )}
+          {settingsOpen && (
+            <CampaignSettings
+              campaignId={campaign.id}
+              onClose={() => {
+                setSettingsOpen(false);
+                refresh();
+              }}
+              onRenamed={(renamed) =>
+                setCampaigns((list) =>
+                  list.map((c) => (c.id === renamed.id ? { ...c, name: renamed.name } : c)).sort((a, b) => a.name.localeCompare(b.name)),
+                )
+              }
+              onDeleted={(deletedId) => {
+                setSettingsOpen(false);
+                const rest = campaigns.filter((c) => c.id !== deletedId);
+                setCampaigns(rest);
+                setCampaignId(rest[0]?.id ?? null);
+                setSelected(null);
+              }}
+            />
+          )}
           {adding && (
             <AddEntry
               campaignId={campaign.id}
@@ -267,17 +322,10 @@ export function App() {
         <NewCampaign onCreated={addCampaign} onError={setError} />
       )}
       {creatingCampaign && (
-        <div className="modal-backdrop" onClick={(e) => e.target === e.currentTarget && setCreatingCampaign(false)}>
-          <div className="modal" role="dialog" aria-modal="true" aria-label="New campaign">
-            <header className="modal__header">
-              <h2>New campaign</h2>
-              <button className="secondary" onClick={() => setCreatingCampaign(false)}>
-                Close
-              </button>
-            </header>
-            <NewCampaign compact onCreated={addCampaign} onError={setError} />
-          </div>
-        </div>
+        <Modal label="New campaign" onClose={() => setCreatingCampaign(false)}>
+          <ModalHeader title="New campaign" />
+          <NewCampaign compact onCreated={addCampaign} onError={setError} />
+        </Modal>
       )}
     </div>
   );
@@ -313,14 +361,8 @@ function AddEntry(props: {
   }
 
   return (
-    <div className="modal-backdrop" onClick={(e) => e.target === e.currentTarget && props.onClose()}>
-      <div className="modal" role="dialog" aria-modal="true" aria-label="Add an entry or group">
-        <header className="modal__header">
-          <h2>Add</h2>
-          <button className="secondary" onClick={props.onClose}>
-            Close
-          </button>
-        </header>
+    <Modal label="Add an entry or group" onClose={props.onClose}>
+        <ModalHeader title="Add" />
         <div className="view-switch" role="tablist" aria-label="What to add">
           <button role="tab" aria-selected={kind === "entity"} className={kind === "entity" ? "chip chip--active" : "chip"} onClick={() => setKind("entity")}>
             An entry
@@ -352,8 +394,7 @@ function AddEntry(props: {
             Add
           </button>
         </form>
-      </div>
-    </div>
+    </Modal>
   );
 }
 

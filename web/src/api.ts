@@ -45,6 +45,9 @@ export interface KeptImage {
   width: number | null;
   height: number | null;
   created_at: string;
+  exported_path: string | null;
+  /** Where Foundry sees the exported copy, relative to its Data folder. */
+  foundry_path: string | null;
 }
 
 export interface ImageSearchRun {
@@ -59,6 +62,36 @@ export interface ImageSearchRun {
 export interface EntityImages {
   images: KeptImage[];
   searches: ImageSearchRun[];
+}
+
+export interface CampaignSettings extends Campaign {
+  /** Foundry's default data folder, when it exists on this machine. */
+  suggestedFolder: string | null;
+}
+
+export interface ExportResult {
+  folder: string;
+  copied: number;
+  unchanged: number;
+  failed: { imageId: number; error: string }[];
+}
+
+export interface EntityRef {
+  id: number;
+  name: string;
+  category: Category;
+}
+
+export interface CampaignOverview {
+  progress: { category: Category; total: number; reviewed: number; described: number; withImages: number; exported: number }[];
+  attention: {
+    unreviewed: number;
+    duplicates: (EntityRef & { other: EntityRef })[];
+    orphaned: EntityRef[];
+    readyForImages: EntityRef[];
+  };
+  docs: { id: number; title: string | null; state: string; last_synced_at: string | null; last_error: string | null; pending: number }[];
+  recent: (EntityRef & { created_at: string })[];
 }
 
 export interface BatchStatus {
@@ -271,6 +304,14 @@ export const api = {
   startBatchSearch: (campaignId: number, entityIds: number[]) =>
     post<BatchStatus>(`/api/campaigns/${campaignId}/image-search-batch`, { entityIds }),
   batchStatus: (batchId: number) => request<BatchStatus>(`/api/image-search-batch/${batchId}`),
+
+  campaignSettings: (campaignId: number) => request<CampaignSettings>(`/api/campaigns/${campaignId}/settings`),
+  updateCampaign: (campaignId: number, changes: { name?: string; exportFolder?: string | null }) =>
+    request<CampaignSettings>(`/api/campaigns/${campaignId}`, { method: "PATCH", body: JSON.stringify(changes) }),
+  deleteCampaign: (campaignId: number) => request<null>(`/api/campaigns/${campaignId}`, { method: "DELETE" }),
+  exportCampaign: (campaignId: number) => post<ExportResult>(`/api/campaigns/${campaignId}/export`),
+  exportEntity: (entityId: number) => post<ExportResult>(`/api/entities/${entityId}/export`),
+  overview: (campaignId: number) => request<CampaignOverview>(`/api/campaigns/${campaignId}/overview`),
 
   listDocuments: (campaignId: number) => request<DocumentSummary[]>(`/api/campaigns/${campaignId}/documents`),
   addDocument: (campaignId: number, url: string) =>

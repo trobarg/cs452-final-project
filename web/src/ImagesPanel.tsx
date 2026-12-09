@@ -107,6 +107,34 @@ export function ImagesPanel(props: {
     }
   }
 
+  async function exportToFoundry() {
+    setBusy("Exporting…");
+    setError(null);
+    setNotice(null);
+    try {
+      const result = await api.exportEntity(props.entityId);
+      await load();
+      setNotice(
+        result.failed.length
+          ? `Export problem: ${result.failed[0]!.error}`
+          : `Exported to Foundry: ${result.copied} copied, ${result.unchanged} already up to date.`,
+      );
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function copyPath(foundryPath: string) {
+    try {
+      await navigator.clipboard.writeText(foundryPath);
+      setNotice(`Copied: ${foundryPath}`);
+    } catch {
+      setNotice(`Foundry path: ${foundryPath}`);
+    }
+  }
+
   if (!data) return error ? <p className="banner banner--error">{error}</p> : null;
 
   const run = data.searches[searchIndex];
@@ -174,9 +202,25 @@ export function ImagesPanel(props: {
                   Remove
                 </button>
               </div>
+              {image.foundry_path && (
+                <button
+                  className="image-tile__foundry"
+                  title={`In Foundry as ${image.foundry_path}. Click to copy the path.`}
+                  onClick={() => copyPath(image.foundry_path!)}
+                >
+                  In Foundry · copy path
+                </button>
+              )}
             </li>
           ))}
         </ul>
+      )}
+      {data.images.length > 0 && (
+        <div className="detail-actions">
+          <button className="secondary" disabled={!!busy} onClick={exportToFoundry}>
+            {data.images.some((i) => !i.foundry_path) ? "Export to Foundry" : "Export again"}
+          </button>
+        </div>
       )}
 
       <div className="detail-actions">

@@ -1,5 +1,6 @@
 import { useEffect, useState, type SyntheticEvent } from "react";
 import { api, type DocumentSummary } from "./api.ts";
+import { Modal, ModalHeader } from "./Modal.tsx";
 
 const STATE_LABELS: Record<DocumentSummary["state"], string> = {
   active: "Syncing",
@@ -58,14 +59,8 @@ export function DocsPanel(props: { campaignId: number; campaignName: string; onC
   const removed = (docs ?? []).filter((d) => d.state === "removed");
 
   return (
-    <div className="modal-backdrop" onClick={(e) => e.target === e.currentTarget && props.onClose()}>
-      <div className="modal" role="dialog" aria-modal="true" aria-label={`Docs in ${props.campaignName}`}>
-        <header className="modal__header">
-          <h2>Docs in {props.campaignName}</h2>
-          <button className="secondary" onClick={props.onClose}>
-            Close
-          </button>
-        </header>
+    <Modal label={`Docs in ${props.campaignName}`} onClose={props.onClose}>
+        <ModalHeader title={`Docs in ${props.campaignName}`} />
 
         {error && (
           <p className="banner banner--error" role="alert">
@@ -159,7 +154,6 @@ export function DocsPanel(props: { campaignId: number; campaignName: string; onC
             Removed earlier: {removed.map((d) => d.title ?? "Untitled doc").join(", ")}. Paste a doc's link again to bring it back.
           </p>
         )}
-      </div>
-    </div>
+    </Modal>
   );
 }
