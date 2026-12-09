@@ -39,6 +39,10 @@ describe("names", () => {
     assert.ok(!looksLikeSameName("library at alroyzos academy", "alroyzos academy", "scene"));
     assert.ok(!looksLikeSameName("memorial garden of castle ravenscrest", "castle ravenscrest", "scene"));
     assert.ok(looksLikeSameName("farhaven", "farhavan", "scene"));
+    assert.ok(looksLikeSameName("mistland werewolves", "mistland werewolfs", "creature"));
+    // Different short words aren't typos (a false flag from the Myridia doc).
+    assert.ok(!looksLikeSameName("fire giants", "ice giants", "creature"));
+    assert.ok(!looksLikeSameName("frost giants", "fire giants", "creature"));
   });
 
   test("a fuller name must extend the current one with proper-name words", () => {

@@ -466,4 +466,29 @@ describe("EntityService", () => {
     assert.deepEqual([ungroup.statusCode, ungroup.json().error], [409, "This entry isn't in a group."]);
     await app.close();
   });
+
+  test("the overview counts progress and lists what needs attention", () => {
+    const khorda = entity("portrait", "Khorda Bloodfist", { mentionIn: 0 }); // has doc notes: ready for images
+    const curtis = entity("portrait", "Curtis Aberdee", { mentionIn: 1, status: "active" });
+    db.prepare("UPDATE entity SET description = 'Young wizard' WHERE id = ?").run(curtis);
+    insertId("INSERT INTO image (entity_id, file_path, sha256, mime_type, exported_path) VALUES (?, 'images/x.png', 'abc', 'image/png', '/f/x.png')", curtis);
+    const plain = entity("portrait", "Background NPC", { mentionIn: 1 }); // no notes, no description
+    const orphan = entity("scene", "Cut Location");
+    const lucy = entity("portrait", "Lucy", { mentionIn: 1 });
+    const construct = entity("portrait", "Final exam construct", { mentionIn: 1 });
+    db.prepare("UPDATE entity SET possible_duplicate_of = ? WHERE id = ?").run(lucy, construct);
+    entity("portrait", "Dismissed Guard", { mentionIn: 1, status: "dismissed" });
+
+    const overview = service.overview(campaignId);
+    assert.deepEqual(overview.progress.find((p) => p.category === "portrait"), {
+      category: "portrait", total: 5, reviewed: 1, described: 1, withImages: 1, exported: 1,
+    });
+    assert.equal(overview.attention.unreviewed, 4);
+    assert.deepEqual(overview.attention.duplicates.map((d) => [d.name, d.other.name]), [["Final exam construct", "Lucy"]]);
+    assert.deepEqual(overview.attention.orphaned.map((o) => o.id), [orphan]);
+    assert.deepEqual(overview.attention.readyForImages.map((r) => r.id), [khorda]);
+    assert.ok(!overview.attention.readyForImages.some((r) => r.id === plain));
+    assert.deepEqual(overview.docs.map((d) => d.title), ["Myridia"]);
+    assert.equal(overview.recent.length, 6); // extracted, not dismissed
+  });
 });

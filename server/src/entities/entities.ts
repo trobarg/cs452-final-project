@@ -67,6 +67,34 @@ export interface GroupDetail extends GroupInfo {
   }[];
 }
 
+/** A short reference to an entry, for lists on the overview. */
+export interface EntityRef {
+  id: number;
+  name: string;
+  category: Category;
+}
+
+/** The campaign at a glance: progress, things that need a decision, docs and recent finds. */
+export interface CampaignOverview {
+  progress: {
+    category: Category;
+    total: number;
+    reviewed: number;
+    described: number;
+    withImages: number;
+    exported: number;
+  }[];
+  attention: {
+    unreviewed: number;
+    duplicates: (EntityRef & { other: EntityRef })[];
+    orphaned: EntityRef[];
+    /** Entries with a saved description (or doc notes) and no images: ready for a batch search. */
+    readyForImages: EntityRef[];
+  };
+  docs: { id: number; title: string | null; state: string; last_synced_at: string | null; last_error: string | null; pending: number }[];
+  recent: (EntityRef & { created_at: string })[];
+}
+
 export interface EntityList {
   entities: EntityListItem[];
   /** Groups that have at least one member in `entities`. */
@@ -864,6 +892,84 @@ export class EntityService {
       | undefined;
     if (!row) throw notFound("That entry doesn't exist.");
     return row;
+  }
+
+  /**
+   * The campaign overview. Counts cover the Current view (not dismissed, not
+   * orphaned), the same entries the tabs count.
+   */
+  overview(campaignId: number): CampaignOverview {
+    this.requireCampaign(campaignId);
+
+    const rows = this.db
+      .prepare(
+        `SELECT s.category,
+                COUNT(*) AS total,
+                SUM(s.status = 'active') AS reviewed,
+                SUM(s.description <> '') AS described,
+                SUM(s.image_count > 0) AS withImages,
+                SUM(EXISTS (SELECT 1 FROM image i WHERE i.entity_id = s.id AND i.exported_path IS NOT NULL)) AS exported
+           FROM entity_summary s
+          WHERE s.campaign_id = ? AND s.status <> 'dismissed' AND s.is_orphaned = 0
+          GROUP BY s.category`,
+      )
+      .all(campaignId) as CampaignOverview["progress"];
+    const progress = CATEGORIES.map(
+      (category) => rows.find((r) => r.category === category) ?? { category, total: 0, reviewed: 0, described: 0, withImages: 0, exported: 0 },
+    );
+
+    const unreviewed = this.db
+      .prepare(`SELECT COUNT(*) FROM entity_summary WHERE campaign_id = ? AND status = 'new' AND is_orphaned = 0`)
+      .pluck()
+      .get(campaignId) as number;
+
+    const duplicates = (
+      this.db
+        .prepare(
+          `SELECT e.id, e.name, e.category, o.id AS other_id, o.name AS other_name, o.category AS other_category
+             FROM entity e JOIN entity o ON o.id = e.possible_duplicate_of
+            WHERE e.campaign_id = ? AND e.status <> 'dismissed'
+            ORDER BY e.name COLLATE NOCASE`,
+        )
+        .all(campaignId) as (EntityRef & { other_id: number; other_name: string; other_category: Category })[]
+    ).map(({ other_id, other_name, other_category, ...ref }) => ({ ...ref, other: { id: other_id, name: other_name, category: other_category } }));
+
+    const orphaned = this.db
+      .prepare(
+        `SELECT id, name, category FROM entity_summary
+          WHERE campaign_id = ? AND is_orphaned = 1 AND status <> 'dismissed' ORDER BY name COLLATE NOCASE`,
+      )
+      .all(campaignId) as EntityRef[];
+
+    // Something to search with (a description or the doc's notes) and nothing kept yet.
+    const readyForImages = this.db
+      .prepare(
+        `SELECT s.id, s.name, s.category FROM entity_summary s
+          WHERE s.campaign_id = ? AND s.status <> 'dismissed' AND s.is_orphaned = 0 AND s.image_count = 0
+            AND (s.description <> '' OR EXISTS (
+                  SELECT 1 FROM mention m JOIN chunk c ON c.id = m.chunk_id
+                   WHERE m.entity_id = s.id AND c.removed_sync_id IS NULL AND m.appearance_notes <> ''))
+          ORDER BY s.category, s.name COLLATE NOCASE`,
+      )
+      .all(campaignId) as EntityRef[];
+
+    const docs = this.db
+      .prepare(
+        `SELECT d.id, d.title, d.state, d.last_synced_at, d.last_error,
+                (SELECT COUNT(*) FROM chunk c WHERE c.document_id = d.id AND c.removed_sync_id IS NULL AND c.extracted_at IS NULL) AS pending
+           FROM document d WHERE d.campaign_id = ? AND d.state <> 'removed' ORDER BY d.id`,
+      )
+      .all(campaignId) as CampaignOverview["docs"];
+
+    const recent = this.db
+      .prepare(
+        `SELECT id, name, category, created_at FROM entity
+          WHERE campaign_id = ? AND origin = 'extracted' AND status <> 'dismissed'
+          ORDER BY created_at DESC, id DESC LIMIT 12`,
+      )
+      .all(campaignId) as CampaignOverview["recent"];
+
+    return { progress, attention: { unreviewed, duplicates, orphaned, readyForImages }, docs, recent };
   }
 
   private requireCampaign(campaignId: number): void {

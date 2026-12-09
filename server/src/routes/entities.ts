@@ -10,6 +10,12 @@ const idParam = (name: string) => ({
 
 /** Browsing and editing entities. */
 export function registerEntityRoutes(app: FastifyInstance, entities: EntityService) {
+  app.get<{ Params: { campaignId: number } }>(
+    "/api/campaigns/:campaignId/overview",
+    { schema: { params: idParam("campaignId") } },
+    async (request) => entities.overview(request.params.campaignId),
+  );
+
   // `q` is optional search text; with it, each category also reports how many entries match.
   app.get<{ Params: { campaignId: number }; Querystring: { q?: string } }>(
     "/api/campaigns/:campaignId/tab-counts",

@@ -28,11 +28,22 @@ function editDistance(a: string, b: string): number {
   return previous[b.length]!;
 }
 
-/** Two normalized names a letter or two apart: "jarril" vs "jarrill". */
+/**
+ * Two normalized names a letter or two apart: "jarril" vs "jarrill". The
+ * difference has to sit inside one word long enough for a typo to be likely,
+ * so "fire giants" vs "ice giants" (different short words) doesn't count.
+ */
 export function isNearSpelling(a: string, b: string): boolean {
   if (!a || !b || a === b) return false;
-  const limit = Math.min(a.length, b.length) >= 8 ? 2 : Math.min(a.length, b.length) >= 5 ? 1 : 0;
-  return limit > 0 && editDistance(a, b) <= limit;
+  const wordsA = a.split(" ");
+  const wordsB = b.split(" ");
+  if (wordsA.length !== wordsB.length) return false;
+  const differing = wordsA.flatMap((word, i) => (word === wordsB[i] ? [] : [[word, wordsB[i]!] as const]));
+  if (differing.length !== 1) return false;
+  const [x, y] = differing[0]!;
+  const shorter = Math.min(x.length, y.length);
+  const limit = shorter >= 8 ? 2 : shorter >= 5 ? 1 : 0;
+  return limit > 0 && editDistance(x, y) <= limit;
 }
 
 /** Every word of the shorter name appears in the longer one: "khorda" vs "khorda bloodfist". */
