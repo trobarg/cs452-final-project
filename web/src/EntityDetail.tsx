@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { api, type Category, type EntityChanges, type EntityDetail as EntityDetailData, type MentionDetail } from "./api.ts";
 import { EntityPicker } from "./EntityPicker.tsx";
+import { ImagesPanel } from "./ImagesPanel.tsx";
 
 const CATEGORY_LABELS: Record<Category, string> = {
   portrait: "Portrait",
@@ -491,6 +492,13 @@ export function EntityDetail(props: {
           </button>
         )}
       </div>
+
+      <ImagesPanel
+        entityId={entity.id}
+        searchBasis={entity.description || notes.join("; ")}
+        refreshKey={props.refreshKey}
+        onChanged={props.onChanged}
+      />
 
       <h3>Mentions ({liveMentions.length})</h3>
       {liveMentions.length === 0 && <p className="empty">Nothing in the docs mentions this right now.</p>}

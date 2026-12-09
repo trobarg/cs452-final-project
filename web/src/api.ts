@@ -19,6 +19,57 @@ export interface Health {
   ok: boolean;
   schemaVersion: number;
   extractionEnabled: boolean;
+  imageSources: string[];
+}
+
+export interface ImageCandidate {
+  id: number;
+  request_id: number;
+  source: "brave" | "openverse" | "generated";
+  image_url: string;
+  thumbnail_url: string | null;
+  page_url: string | null;
+  title: string | null;
+  width: number | null;
+  height: number | null;
+  rank: number;
+  decision: "pending" | "kept" | "rejected";
+}
+
+export interface KeptImage {
+  id: number;
+  entity_id: number;
+  candidate_id: number | null;
+  file_path: string;
+  mime_type: string;
+  width: number | null;
+  height: number | null;
+  created_at: string;
+}
+
+export interface ImageSearchRun {
+  id: number;
+  description_snapshot: string;
+  queries: string[];
+  created_at: string;
+  candidates: ImageCandidate[];
+  warnings?: string[];
+}
+
+export interface EntityImages {
+  images: KeptImage[];
+  searches: ImageSearchRun[];
+}
+
+export interface BatchStatus {
+  id: number;
+  total: number;
+  done: number;
+  failed: number;
+  skipped: number;
+  running: boolean;
+  current: string | null;
+  errors: string[];
 }
 
 export interface EntityListItem {
@@ -206,6 +257,20 @@ export const api = {
   removeAlias: (entityId: number, alias: string) => post<EntityDetail>(`/api/entities/${entityId}/aliases/remove`, { alias }),
   removeMentions: (entityId: number, mentionIds: number[]) =>
     post<EntityDetail>(`/api/entities/${entityId}/remove-mentions`, { mentionIds }),
+
+  entityImages: (entityId: number) => request<EntityImages>(`/api/entities/${entityId}/images`),
+  /** Without queries, the server has Claude write them from the description. */
+  imageSearch: (entityId: number, queries?: string[]) =>
+    post<ImageSearchRun>(`/api/entities/${entityId}/image-search`, queries ? { queries } : {}),
+  keepCandidate: (candidateId: number) =>
+    post<{ image: KeptImage; usedPreview: boolean }>(`/api/candidates/${candidateId}/keep`),
+  decideCandidate: (candidateId: number, decision: "rejected" | "pending") =>
+    post<ImageCandidate>(`/api/candidates/${candidateId}/decision`, { decision }),
+  deleteImage: (imageId: number) => request<null>(`/api/images/${imageId}`, { method: "DELETE" }),
+  imageFileUrl: (imageId: number) => `/api/images/${imageId}/file`,
+  startBatchSearch: (campaignId: number, entityIds: number[]) =>
+    post<BatchStatus>(`/api/campaigns/${campaignId}/image-search-batch`, { entityIds }),
+  batchStatus: (batchId: number) => request<BatchStatus>(`/api/image-search-batch/${batchId}`),
 
   listDocuments: (campaignId: number) => request<DocumentSummary[]>(`/api/campaigns/${campaignId}/documents`),
   addDocument: (campaignId: number, url: string) =>

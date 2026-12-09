@@ -9,6 +9,7 @@ import {
   type SearchMatch,
 } from "./api.ts";
 import { Highlight } from "./Highlight.tsx";
+import type { BatchStatus } from "./api.ts";
 
 type SortMode = "mentions" | "name" | "appearance" | "recent";
 
@@ -89,6 +90,38 @@ export function EntityList(props: {
   const [sort, setSort] = useState<SortMode>("mentions");
   const [data, setData] = useState<EntityListData | null>(null);
   const [collapsed, setCollapsed] = useState<Set<number>>(new Set());
+  const [batch, setBatch] = useState<BatchStatus | null>(null);
+
+  // While a batch search runs, check on it every couple of seconds.
+  useEffect(() => {
+    if (!batch?.running) return;
+    const timer = window.setInterval(() => {
+      api
+        .batchStatus(batch.id)
+        .then(setBatch)
+        .catch(() => setBatch(null));
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [batch?.id, batch?.running]);
+
+  /** Entries in this view (and search) with no images yet, which a batch search would cover. */
+  const needingImages = (data?.entities ?? []).filter((e) => e.image_count === 0 && e.status !== "dismissed");
+
+  async function startBatch() {
+    const n = needingImages.length;
+    const ok = window.confirm(
+      `Search for images for ${n} ${props.categoryLabel.toLowerCase()} that don't have any yet?\n\n` +
+        `This makes up to ${n} small Claude calls (roughly a cent each) to write queries, and up to ${n * 3} Brave searches ` +
+        `(about ${Math.ceil((n * 3) / 10)}% of the free monthly credit). Entries with no description and no notes from the doc are skipped. ` +
+        `Results wait on each entry for you to review.`,
+    );
+    if (!ok) return;
+    try {
+      setBatch(await api.startBatchSearch(props.campaignId, needingImages.map((e) => e.id)));
+    } catch (err) {
+      props.onError((err as Error).message);
+    }
+  }
 
   useEffect(() => {
     let cancelled = false;
@@ -174,6 +207,11 @@ export function EntityList(props: {
             desc
           </span>
         )}
+        {entity.image_count > 0 && (
+          <span className="badge badge--ok" title="Images kept">
+            {entity.image_count} img
+          </span>
+        )}
         <span className="entity-row__count" title="Mentions in the docs">
           {entity.live_mention_count}
         </span>
@@ -224,6 +262,27 @@ export function EntityList(props: {
           <p className="hint">
             {data.entities.length} of {data.viewCounts[view]} {props.categoryLabel.toLowerCase()} match “{props.query.trim()}”.
           </p>
+        )}
+        {batch?.running ? (
+          <p className="banner" aria-live="polite">
+            Searching for images: {batch.done + batch.failed + batch.skipped} of {batch.total}
+            {batch.current ? ` (now: ${batch.current})` : ""}
+          </p>
+        ) : batch ? (
+          <p className="banner banner--ok" aria-live="polite">
+            Image search finished: {batch.done} searched
+            {batch.skipped ? `, ${batch.skipped} skipped (no description or notes)` : ""}
+            {batch.failed ? `, ${batch.failed} failed (${batch.errors.slice(0, 2).join("; ")})` : ""}. Open an entry to review its results.{" "}
+            <button className="link-button" onClick={() => setBatch(null)}>
+              Dismiss
+            </button>
+          </p>
+        ) : (
+          needingImages.length > 1 && (
+            <button className="secondary batch-button" onClick={startBatch}>
+              Find images for {needingImages.length} {searching ? "matching " : ""}without images
+            </button>
+          )
         )}
       </div>
 

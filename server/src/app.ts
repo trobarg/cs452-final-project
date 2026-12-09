@@ -5,6 +5,8 @@ import type { GoogleAuth } from "./google/auth.ts";
 import { EntityService } from "./entities/entities.ts";
 import { registerDocumentRoutes } from "./routes/documents.ts";
 import { registerEntityRoutes } from "./routes/entities.ts";
+import { registerImageRoutes } from "./routes/images.ts";
+import type { ImageService } from "./images/images.ts";
 import type { SyncService } from "./sync/sync.ts";
 
 export interface Campaign {
@@ -17,7 +19,14 @@ export interface Campaign {
 /** Builds the HTTP API. Kept separate from index.ts so tests can use app.inject(). */
 export function buildApp(
   db: DB,
-  options: { logger?: boolean; google?: GoogleAuth; sync?: SyncService; extractionEnabled?: boolean } = {},
+  options: {
+    logger?: boolean;
+    google?: GoogleAuth;
+    sync?: SyncService;
+    images?: ImageService;
+    extractionEnabled?: boolean;
+    imageSources?: string[];
+  } = {},
 ) {
   const app = Fastify({ logger: options.logger === false ? false : { level: "info" } });
   const google = options.google;
@@ -34,12 +43,14 @@ export function buildApp(
 
   if (options.sync) registerDocumentRoutes(app, options.sync);
   registerEntityRoutes(app, new EntityService(db));
+  if (options.images) registerImageRoutes(app, options.images);
 
   app.get("/api/health", async () => ({
     ok: true,
     schemaVersion: db.pragma("user_version", { simple: true }) as number,
-    // Whether an Anthropic API key is configured (never the key itself).
+    // Whether keys are configured (never the keys themselves).
     extractionEnabled: options.extractionEnabled ?? false,
+    imageSources: options.imageSources ?? [],
   }));
 
   app.get("/api/campaigns", async () =>
