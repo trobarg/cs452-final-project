@@ -31,6 +31,10 @@ export interface ImageRow {
   width: number | null;
   height: number | null;
   created_at: string;
+  /** Where the last export copied this image, if it has been exported. */
+  exported_path: string | null;
+  /** The same location as Foundry names it (relative to its Data folder). */
+  foundry_path?: string | null;
 }
 
 export interface SearchRun {
@@ -102,8 +106,21 @@ export class ImageService {
   forEntity(entityId: number, searchLimit = 5): EntityImages {
     this.requireEntity(entityId);
     const images = this.db
-      .prepare("SELECT id, entity_id, candidate_id, file_path, mime_type, width, height, created_at FROM image WHERE entity_id = ? ORDER BY created_at, id")
-      .all(entityId) as ImageRow[];
+      .prepare(
+        `SELECT i.id, i.entity_id, i.candidate_id, i.file_path, i.mime_type, i.width, i.height, i.created_at, i.exported_path,
+                c.export_folder
+           FROM image i JOIN entity e ON e.id = i.entity_id JOIN campaign c ON c.id = e.campaign_id
+          WHERE i.entity_id = ? ORDER BY i.created_at, i.id`,
+      )
+      .all(entityId)
+      .map((row) => {
+        const { export_folder, ...image } = row as ImageRow & { export_folder: string | null };
+        const foundry_path =
+          image.exported_path && export_folder && image.exported_path.startsWith(export_folder)
+            ? path.relative(export_folder, image.exported_path).split(path.sep).join("/")
+            : null;
+        return { ...image, foundry_path };
+      });
     const requests = this.db
       .prepare("SELECT id, description_snapshot, queries, created_at FROM image_request WHERE entity_id = ? ORDER BY created_at DESC, id DESC LIMIT ?")
       .all(entityId, searchLimit) as { id: number; description_snapshot: string; queries: string; created_at: string }[];

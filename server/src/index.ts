@@ -35,6 +35,7 @@ const app = buildApp(db, {
   google,
   sync,
   images,
+  dataDir: config.dataDir,
   extractionEnabled: Boolean(extraction),
   imageSources: sources.map((s) => s.name),
 });

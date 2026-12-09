@@ -6,6 +6,8 @@ import { EntityService } from "./entities/entities.ts";
 import { registerDocumentRoutes } from "./routes/documents.ts";
 import { registerEntityRoutes } from "./routes/entities.ts";
 import { registerImageRoutes } from "./routes/images.ts";
+import { registerCampaignRoutes } from "./routes/campaigns.ts";
+import { FoundryExportService } from "./export/foundry.ts";
 import type { ImageService } from "./images/images.ts";
 import type { SyncService } from "./sync/sync.ts";
 
@@ -24,6 +26,8 @@ export function buildApp(
     google?: GoogleAuth;
     sync?: SyncService;
     images?: ImageService;
+    /** Where kept image files live; needed for exporting them. */
+    dataDir?: string;
     extractionEnabled?: boolean;
     imageSources?: string[];
   } = {},
@@ -44,6 +48,7 @@ export function buildApp(
   if (options.sync) registerDocumentRoutes(app, options.sync);
   registerEntityRoutes(app, new EntityService(db));
   if (options.images) registerImageRoutes(app, options.images);
+  registerCampaignRoutes(app, db, { exporter: new FoundryExportService(db, options.dataDir ?? ""), images: options.images });
 
   app.get("/api/health", async () => ({
     ok: true,
