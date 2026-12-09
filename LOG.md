@@ -8,4 +8,5 @@
 | 12/5–12/6/2026 | Phase 3: set up Claude API key; built entity extraction; trial runs and prompt/matching fixes; Opus vs. Haiku comparison; full extraction of the Myridia doc; reclassified portraits vs. creatures; spec additions (bulk descriptions, batch search) | 4 |
 | 12/7/2026 | Collaboration: time with peers discussing final projects | 1 |
 | 12/8/2026 | Phase 4 UI: entity browser, detail view and docs panel; corrections (merge, split, duplicates, groups, links, names, delete, add by hand); full-text search with highlights; group view; audit of what the UI can change in the data model | 5 |
-| | **Total** | **16** |
+| 12/8–12/9/2026 | Phase 5: Brave API setup; image search with Claude-written queries; safe image downloads; batch search; full-size previews; Openverse limited to artwork for scenes and items; neutral query wording | 3 |
+| | **Total** | **19** |
