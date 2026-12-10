@@ -10,4 +10,5 @@
 | 12/8/2026 | Phase 4 UI: entity browser, detail view and docs panel; corrections (merge, split, duplicates, groups, links, names, delete, add by hand); full-text search with highlights; group view; audit of what the UI can change in the data model | 5 |
 | 12/8–12/9/2026 | Phase 5: Brave API setup; image search with Claude-written queries; safe image downloads; batch search; full-size previews; Openverse limited to artwork for scenes and items; neutral query wording | 3 |
 | 12/9/2026 | Phase 6: Foundry export and campaign settings; campaign overview page; toolbar icons and dialog motion; duplicate-matching fix | 2 |
-| | **Total** | **21** |
+| 12/9/2026 | Description CSV export/import; accepting suggested groups and links; sync timing (resume syncs, last update received, auto-sync pauses); UI rework: per-tab state, resizable panes, pinned list tools, group rows, overview layout, action icons, single theme block | 5 |
+| | **Total** | **26** |
