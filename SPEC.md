@@ -36,7 +36,7 @@ The hard parts are the data model and sync. The docs keep growing, and the app h
 
 - Runs on my Mac. I'm the only user.
 - A Node + TypeScript backend serves a browser UI on `localhost`. The database and image files are local.
-- External services: Google Docs/Drive API (read only), Claude API (extraction and query writing), Brave Search API (images), Openverse API (images). Later, an image generation API.
+- External services: Google Docs/Drive API (read only), Claude API (extraction and query writing), Brave Search API (images), Openverse API (images, off by default; section 8). Later, an image generation API.
 
 ## 4. Workflow
 
@@ -46,7 +46,7 @@ The hard parts are the data model and sync. The docs keep growing, and the app h
 3. **Review** an entity when I choose. Its page shows the mentions (doc excerpts) and any appearance details the extraction found. From there I can rename, recategorize, dismiss, merge it with another entity, put it in a group, or link a scene to a battlemap.
 4. **Describe** the entity. It has one description, which I write. The app may pre-fill it from appearance details in the doc.
    - **In bulk:** export the current tab (or a selection) as a CSV with id, category, name, aliases, the doc's appearance notes and the description. I fill in descriptions in a spreadsheet or editor, then import the file. Import only changes descriptions, matched by id. It reports how many were updated, unchanged or skipped. A row is skipped if that entity was edited in the app after the export, so neither copy silently overwrites the other.
-5. **Find images.** The app turns the description into 2–3 search queries, which I can edit. It runs them against Brave and Openverse and shows one combined grid with duplicates removed.
+5. **Find images.** The app turns the description into 2–3 search queries, which I can edit. It runs them against Brave (and Openverse, if turned on) and shows one combined grid with duplicates removed.
    - **In bulk:** select entities (or "everything in this tab with a description and no images") and press one button. The app shows the estimated number of API calls first, then runs the searches one after another in the background with a progress count. The results wait on each entity for review.
 6. **Choose.** Images I keep are downloaded and attached to the entity. I can mark the rest as rejected or just ignore them.
 7. **Export.** The app copies an entity's kept images into Foundry's `Data` folder under `campaign-images/<category>/`.
@@ -135,7 +135,7 @@ Moving a doc to another campaign isn't supported in v1. Remove it and add it to 
 | Source | Notes |
 |---|---|
 | **Brave Search API (images)** | General web image search. About $5 per 1,000 requests, and the $5 monthly credit covers personal use. Needs a card on file. Brave's terms limit storing search results, so the app keeps only the images I choose, for personal use. |
-| **Openverse API** | Free Creative Commons images. Useful for textures, landscapes and real-world references. Thin on fantasy character art. |
+| **Openverse API** | Free Creative Commons images, limited to illustrations and digitized art. Thin on fantasy art, and in practice its results were mostly clutter, so it's **off by default**. The `OPENVERSE` setting in `.env` turns it back on: `on` for scenes and items (where it was used before), `all` for every category, or a list such as `scene,item,battlemap`. |
 | Google Custom Search | **Not usable.** It's closed to new customers and shuts down on 1/1/2027. |
 | Generation (stretch) | Expected to be the main source for specific NPC portraits, which web search rarely finds. |
 

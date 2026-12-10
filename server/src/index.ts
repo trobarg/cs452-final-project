@@ -8,7 +8,7 @@ import { ClaudeExtractor } from "./extract/claude.ts";
 import { ExtractionService } from "./extract/extraction.ts";
 import { ImageService } from "./images/images.ts";
 import { ClaudeQueryWriter } from "./images/queries.ts";
-import { BraveImageSource, OpenverseImageSource, type ImageSource } from "./images/sources.ts";
+import { BraveImageSource, OpenverseImageSource, openverseCategories, type ImageSource } from "./images/sources.ts";
 
 mkdirSync(config.imagesDir, { recursive: true });
 const db = openDatabase(config.dbPath, config.migrationsDir);
@@ -21,10 +21,15 @@ const extraction = config.anthropic.configured
   : undefined;
 const sync = new SyncService(db, google, extraction);
 
-// Openverse needs no key. Brave is added when its key is set. The key is only
-// ever sent to Brave, in a request header, and never logged.
+// Brave is added when its key is set. The key is only ever sent to Brave, in a
+// request header, and never logged. Openverse needs no key but is off unless
+// OPENVERSE turns it on (see openverseCategories).
 const braveKey = process.env.BRAVE_API_KEY?.trim();
-const sources: ImageSource[] = [...(braveKey ? [new BraveImageSource(braveKey)] : []), new OpenverseImageSource()];
+const openverse = openverseCategories(process.env.OPENVERSE);
+const sources: ImageSource[] = [
+  ...(braveKey ? [new BraveImageSource(braveKey)] : []),
+  ...(openverse ? [new OpenverseImageSource(openverse)] : []),
+];
 const images = new ImageService(db, {
   dataDir: config.dataDir,
   sources,

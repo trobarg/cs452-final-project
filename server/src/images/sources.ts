@@ -77,18 +77,41 @@ export class BraveImageSource implements ImageSource {
   }
 }
 
+const CATEGORIES = ["portrait", "creature", "scene", "battlemap", "item"] as const;
+
+/** Where Openverse is used when it's switched on without a list: it has little fantasy character art. */
+export const OPENVERSE_DEFAULT_CATEGORIES: readonly string[] = ["scene", "item"];
+
+/**
+ * Reads the OPENVERSE setting: "off" or unset (the default), "on" for the
+ * default categories, "all" for every category, or a comma-separated list
+ * such as "scene,item,battlemap". Returns the categories, or null when off.
+ */
+export function openverseCategories(setting: string | undefined): readonly string[] | null {
+  const value = (setting ?? "").trim().toLowerCase();
+  if (value === "" || value === "off") return null;
+  if (value === "on") return OPENVERSE_DEFAULT_CATEGORIES;
+  if (value === "all") return CATEGORIES;
+  const list = value.split(",").map((c) => c.trim()).filter(Boolean);
+  const unknown = list.filter((c) => !(CATEGORIES as readonly string[]).includes(c));
+  if (unknown.length > 0 || list.length === 0) {
+    throw new Error(`OPENVERSE should be off, on, all, or a list of ${CATEGORIES.join(", ")}; got "${setting}".`);
+  }
+  return list;
+}
+
 /**
  * Openverse: openly licensed images, free and without an API key at low volume.
- * Limited to artwork (illustrations and digitized art, no photos), and only
- * used for scenes and items: it has little fantasy character art, so for
- * portraits and creatures it would mostly add clutter.
+ * Limited to artwork (illustrations and digitized art, no photos). Off by
+ * default because its results were mostly clutter; see openverseCategories.
  */
 export class OpenverseImageSource implements ImageSource {
   readonly name = "openverse" as const;
-  readonly categories = ["scene", "item"] as const;
+  readonly categories: readonly string[];
   private readonly count: number;
 
-  constructor(count = 20) {
+  constructor(categories: readonly string[] = OPENVERSE_DEFAULT_CATEGORIES, count = 20) {
+    this.categories = categories;
     this.count = count;
   }
 

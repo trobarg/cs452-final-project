@@ -22,6 +22,9 @@ API keys go in a `.env` file in the project root (gitignored):
 ```sh
 ANTHROPIC_API_KEY=...
 BRAVE_API_KEY=...
+# Optional: Openverse image search is off by default. Use "on" (scenes and items),
+# "all", or a list of categories such as scene,item,battlemap.
+OPENVERSE=off
 ```
 
 Google access needs a **Desktop app** OAuth client from Google Cloud Console, with the Google Docs API and Google Drive API enabled and the `documents.readonly` and `drive.metadata.readonly` scopes. Save its JSON as `credentials/google-oauth-client.json` (gitignored), then use **Connect Google** in the app.

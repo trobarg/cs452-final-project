@@ -7,7 +7,7 @@ import { openDatabase, type DB } from "../src/db.ts";
 import { DownloadError, downloadImage, isPrivateAddress } from "../src/images/download.ts";
 import { ImageService } from "../src/images/images.ts";
 import type { QueryInput, QueryWriter } from "../src/images/queries.ts";
-import type { FoundImage, ImageSource } from "../src/images/sources.ts";
+import { openverseCategories, type FoundImage, type ImageSource } from "../src/images/sources.ts";
 
 const migrationsDir = path.resolve(import.meta.dirname, "..", "migrations");
 
@@ -207,5 +207,16 @@ describe("ImageService", () => {
     const finished = service.batchStatus(started.id);
     assert.deepEqual([finished.done, finished.skipped, finished.failed, finished.current], [1, 1, 0, null]);
     assert.equal(service.forEntity(entityId).searches.length, 1);
+  });
+});
+
+describe("Openverse setting", () => {
+  test("is off unless turned on, and can cover any categories", () => {
+    assert.equal(openverseCategories(undefined), null);
+    assert.equal(openverseCategories(" off "), null);
+    assert.deepEqual(openverseCategories("on"), ["scene", "item"]);
+    assert.deepEqual(openverseCategories("all"), ["portrait", "creature", "scene", "battlemap", "item"]);
+    assert.deepEqual(openverseCategories("Scene, battlemap"), ["scene", "battlemap"]);
+    assert.throws(() => openverseCategories("scenes"), /OPENVERSE should be/);
   });
 });
