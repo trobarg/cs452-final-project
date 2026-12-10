@@ -9,6 +9,8 @@ import {
   type SearchMatch,
 } from "./api.ts";
 import { Highlight } from "./Highlight.tsx";
+import { GroupIcon, SearchIcon } from "./icons.tsx";
+import { ImportDescriptions } from "./ImportDescriptions.tsx";
 import type { BatchStatus } from "./api.ts";
 
 type SortMode = "mentions" | "name" | "appearance" | "recent";
@@ -57,6 +59,30 @@ export type Selection = { kind: "entity" | "group"; id: number };
 /** A row at the top level of the list: one entity, or a group with its visible members. */
 type Row = { kind: "entity"; entity: EntityListItem } | { kind: "group"; group: GroupInfo; members: EntityListItem[] };
 
+const SORT_STORAGE_KEY = "campaign-image-finder.sort";
+
+/**
+ * The sort chosen for each tab, kept in this browser so it survives reloads.
+ * Storage can be unavailable (private windows, blocked site data), so every
+ * access is guarded and a missing value falls back to "Most mentioned".
+ */
+function loadSorts(): Partial<Record<Category, SortMode>> {
+  try {
+    const saved = JSON.parse(window.localStorage.getItem(SORT_STORAGE_KEY) ?? "{}") as Record<string, string>;
+    return Object.fromEntries(Object.entries(saved).filter(([, mode]) => mode in SORT_LABELS)) as Partial<Record<Category, SortMode>>;
+  } catch {
+    return {};
+  }
+}
+
+function saveSorts(sorts: Partial<Record<Category, SortMode>>): void {
+  try {
+    window.localStorage.setItem(SORT_STORAGE_KEY, JSON.stringify(sorts));
+  } catch {
+    // Not saved; the choice still applies until the page is reloaded.
+  }
+}
+
 function compare(mode: SortMode, a: EntityListItem, b: EntityListItem): number {
   switch (mode) {
     case "mentions":
@@ -85,9 +111,20 @@ export function EntityList(props: {
   onSelect: (entityId: number) => void;
   onSelectGroup: (groupId: number) => void;
   onError: (message: string) => void;
+  /** Called after something in the campaign changes (e.g. an import), so other views refresh. */
+  onChanged: () => void;
 }) {
+  const [importing, setImporting] = useState(false);
   const [view, setView] = useState<EntityView>("default");
-  const [sort, setSort] = useState<SortMode>("mentions");
+  // Each tab keeps its own sort order.
+  const [sorts, setSorts] = useState<Partial<Record<Category, SortMode>>>(loadSorts);
+  const sort: SortMode = sorts[props.category] ?? "mentions";
+  const setSort = (mode: SortMode) =>
+    setSorts((current) => {
+      const next = { ...current, [props.category]: mode };
+      saveSorts(next);
+      return next;
+    });
   const [data, setData] = useState<EntityListData | null>(null);
   const [collapsed, setCollapsed] = useState<Set<number>>(new Set());
   const [batch, setBatch] = useState<BatchStatus | null>(null);
@@ -243,14 +280,18 @@ export function EntityList(props: {
           ))}
         </div>
         <div className="list-controls__row">
-          <input
-            type="search"
-            placeholder="Search names, descriptions, mentions…"
-            aria-label="Search names, descriptions, links and mentions in every tab"
-            value={props.search}
-            onChange={(e) => props.onSearchChange(e.target.value)}
-          />
-          <select aria-label="Sort by" value={sort} onChange={(e) => setSort(e.target.value as SortMode)}>
+          {/* The icon stays when the list is too narrow for the placeholder text (see styles.css). */}
+          <span className="search-field">
+            <SearchIcon />
+            <input
+              type="search"
+              placeholder="Search names, descriptions, mentions…"
+              aria-label="Search names, descriptions, links and mentions in every tab"
+              value={props.search}
+              onChange={(e) => props.onSearchChange(e.target.value)}
+            />
+          </span>
+          <select className="sort-select" aria-label="Sort by" value={sort} onChange={(e) => setSort(e.target.value as SortMode)}>
             {(Object.keys(SORT_LABELS) as SortMode[]).map((mode) => (
               <option key={mode} value={mode}>
                 {SORT_LABELS[mode]}
@@ -284,7 +325,26 @@ export function EntityList(props: {
             </button>
           )
         )}
+        {data && data.entities.length > 0 && (
+          <div className="csv-tools">
+            <span className="detail-label">Descriptions:</span>
+            <a
+              className="link-button"
+              href={api.descriptionsCsvUrl(props.campaignId, props.category, view, searching ? props.query : "")}
+              download
+              title={`Download the ${data.entities.length} ${props.categoryLabel.toLowerCase()} shown here as a CSV to fill in`}
+            >
+              Export CSV
+            </a>
+            <button className="link-button" onClick={() => setImporting(true)}>
+              Import CSV
+            </button>
+          </div>
+        )}
       </div>
+      {importing && (
+        <ImportDescriptions campaignId={props.campaignId} onClose={() => setImporting(false)} onImported={props.onChanged} />
+      )}
 
       {data && rows.length === 0 && (
         <p className="empty">
@@ -305,6 +365,20 @@ export function EntityList(props: {
               <div
                 className={`group__header${props.selected?.kind === "group" && props.selected.id === row.group.id ? " entity-row--selected" : ""}`}
               >
+                {/* The name lines up with ungrouped entries; badges sit where an entry's badges do, and the
+                    toggle takes the mention-count column so a group's number can't be read as mentions. */}
+                <button className="group__open" title="Open this group" onClick={() => props.onSelectGroup(row.group.id)}>
+                  <span className="entity-row__name">{row.group.label}</span>
+                  <span className="group-count" title={`${row.members.length} version${row.members.length === 1 ? "" : "s"} shown here`}>
+                    <GroupIcon />
+                    {row.members.length}
+                  </span>
+                  {row.group.origin === "suggested" && (
+                    <span className="badge" title="Grouped automatically by sync">
+                      suggested
+                    </span>
+                  )}
+                </button>
                 <button
                   className="group__toggle"
                   aria-expanded={!collapsed.has(row.group.id)}
@@ -312,17 +386,6 @@ export function EntityList(props: {
                   onClick={() => toggle(row.group.id)}
                 >
                   {collapsed.has(row.group.id) ? "▸" : "▾"}
-                </button>
-                <button className="group__open" title="Open this group" onClick={() => props.onSelectGroup(row.group.id)}>
-                  <span className="entity-row__name">{row.group.label}</span>
-                  {row.group.origin === "suggested" && (
-                    <span className="badge" title="Grouped automatically by sync">
-                      suggested
-                    </span>
-                  )}
-                  <span className="entity-row__count" title="Versions shown here">
-                    {row.members.length}
-                  </span>
                 </button>
               </div>
               {!collapsed.has(row.group.id) && <ul className="entity-rows">{row.members.map((m) => renderEntity(m, true))}</ul>}

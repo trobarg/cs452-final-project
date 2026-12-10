@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, type Category, type GroupDetail as GroupDetailData } from "./api.ts";
 import { EntityPicker } from "./EntityPicker.tsx";
+import { CheckIcon, GroupIcon, LinkIcon, TrashIcon } from "./icons.tsx";
 
 const CATEGORY_LABELS: Record<Category, string> = {
   portrait: "Portrait",
@@ -149,13 +150,23 @@ export function GroupDetail(props: {
           </span>
         )}
         <span className="detail-status__actions">
-          {isPlace && (
-            <button className="secondary" disabled={saving || group.members.length === 0} onClick={() => setLinking((open) => !open)}>
-              Link {otherKind}…
+          {(group.origin === "suggested" || group.members.some((m) => m.group_source === "suggested")) && (
+            <button
+              className="secondary action action--ok"
+              disabled={saving}
+              title="Keep this group and every version sync put in it. The suggested badges go away."
+              onClick={() => run(async () => show(await api.keepGroup(group.id)))}
+            >
+              <CheckIcon /> Keep group
             </button>
           )}
-          <button className="secondary danger" disabled={saving} onClick={remove}>
-            Delete group
+          {isPlace && (
+            <button className="secondary action" disabled={saving || group.members.length === 0} onClick={() => setLinking((open) => !open)}>
+              <LinkIcon /> Link {otherKind}…
+            </button>
+          )}
+          <button className="secondary action danger" disabled={saving} onClick={remove}>
+            <TrashIcon /> Delete group
           </button>
         </span>
       </div>
@@ -192,22 +203,22 @@ export function GroupDetail(props: {
       )}
 
       {isPlace && group.links.length > 0 && (
-        <div className="detail-line">
+        <div className="detail-row">
           <span className="detail-label">{group.category === "scene" ? "Battlemaps" : "Scenes"} linked to the whole group</span>
           <ul className="link-list">
             {group.links.map((l) => (
               <li key={l.link_id}>
                 <button
-                  className="link-button"
+                  className={l.other_kind === "group" ? "group-link" : "ref"}
                   onClick={() =>
                     l.other_kind === "group"
                       ? props.onSelectGroup(l.other_id, l.other_category)
                       : props.onSelectEntity(l.other_id, l.other_category)
                   }
                 >
+                  {l.other_kind === "group" && <GroupIcon />}
                   {l.other_name}
                 </button>{" "}
-                {l.other_kind === "group" && <span className="badge">whole group</span>}{" "}
                 <button
                   className="link-button"
                   disabled={saving}
@@ -242,16 +253,31 @@ export function GroupDetail(props: {
         {group.members.map((m) => (
           <li key={m.id} className="excerpt">
             <div className="version__header">
-              <button className="link-button version__name" onClick={() => props.onSelectEntity(m.id, group.category)}>
+              <button className="ref version__name" onClick={() => props.onSelectEntity(m.id, group.category)}>
                 {m.name}
               </button>
               {m.status === "new" && <span className="badge badge--new">new</span>}
               {m.status === "dismissed" && <span className="badge">dismissed</span>}
               {m.is_orphaned === 1 && <span className="badge badge--warn">orphaned</span>}
               {m.group_source === "suggested" && (
-                <span className="badge" title="Added to this group automatically by sync">
-                  suggested
-                </span>
+                <>
+                  <span className="badge" title="Added to this group automatically by sync">
+                    suggested
+                  </span>
+                  <button
+                    className="link-button keep-button"
+                    disabled={saving}
+                    title="Keep this version in the group. The badge goes away."
+                    onClick={() =>
+                      run(async () => {
+                        await api.keepGroupMembership(m.id);
+                        await reload();
+                      })
+                    }
+                  >
+                    <CheckIcon /> Keep
+                  </button>
+                </>
               )}
               <span className="entity-row__count" title="Mentions in the docs">
                 {m.live_mention_count}

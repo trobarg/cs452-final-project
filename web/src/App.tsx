@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type SyntheticEvent } from "react";
-import { api, type Campaign, type Category, type GoogleStatus, type SyncResult, type TabCounts } from "./api.ts";
+import { api, type Campaign, type Category, type DocumentSummary, type GoogleStatus, type SyncResult, type TabCounts } from "./api.ts";
 import { CampaignSettings } from "./CampaignSettings.tsx";
 import { DocsPanel } from "./DocsPanel.tsx";
 import { EntityDetail } from "./EntityDetail.tsx";
@@ -8,6 +8,7 @@ import { GroupDetail } from "./GroupDetail.tsx";
 import { DocIcon, GearIcon, SyncIcon } from "./icons.tsx";
 import { Modal, ModalHeader } from "./Modal.tsx";
 import { Overview } from "./Overview.tsx";
+import { SplitPanes } from "./Splitter.tsx";
 
 const TABS: { id: Category; label: string }[] = [
   { id: "portrait", label: "Portraits" },
@@ -20,23 +21,48 @@ const TABS: { id: Category; label: string }[] = [
 /** How often an open app checks the docs for changes. */
 const AUTO_SYNC_MS = 5 * 60 * 1000;
 
+/** What the last check for edits found. */
 function describeSync(results: SyncResult[]): string {
-  if (results.length === 0) return "No docs to sync";
-  const problem = results.find((r) => r.error);
-  if (problem) return problem.error!;
   const added = results.reduce((n, r) => n + r.chunksAdded, 0);
   const removed = results.reduce((n, r) => n + r.chunksRemoved, 0);
   const entities = results.reduce((n, r) => n + r.entitiesCreated, 0);
-  if (added + removed + entities === 0) return "Up to date";
+  if (added + removed + entities === 0) return "no new edits";
   return `${added} paragraphs added, ${removed} removed, ${entities} new entries`;
 }
+
+/** A time, with the date only when it isn't today. */
+function shortWhen(iso: string): string {
+  const date = new Date(iso);
+  const time = date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  return date.toDateString() === new Date().toDateString()
+    ? time
+    : `${date.toLocaleDateString([], { month: "short", day: "numeric" })}, ${time}`;
+}
+
+const latest = (values: (string | null)[]) => values.filter((v): v is string => v !== null).sort().at(-1) ?? null;
+
+/** Docs that sync checks: active ones, and unavailable ones (to notice when access comes back). */
+const isTracked = (doc: DocumentSummary) => doc.state === "active" || doc.state === "unavailable";
 
 export function App() {
   const [campaigns, setCampaigns] = useState<Campaign[]>([]);
   const [campaignId, setCampaignId] = useState<number | null>(null);
   const [tab, setTab] = useState<Category>("portrait");
-  // The detail pane shows one entry or one group of versions.
-  const [selected, setSelected] = useState<Selection | null>(null);
+  // Each tab remembers what was last open on it, so switching tabs brings it back.
+  const [selections, setSelections] = useState<Partial<Record<Category, Selection | null>>>({});
+  // The overview replaces the detail pane until something is opened; the title brings it back.
+  const [showOverview, setShowOverview] = useState(true);
+  const selected = showOverview ? null : (selections[tab] ?? null);
+
+  /** Sets what's open on a tab (the current one by default) and shows it. */
+  const select = useCallback(
+    (selection: Selection | null, category?: Category) => {
+      const target = category ?? tab;
+      setSelections((current) => ({ ...current, [target]: selection }));
+      if (selection) setShowOverview(false);
+    },
+    [tab],
+  );
   const [creatingCampaign, setCreatingCampaign] = useState(false);
   const [tabCounts, setTabCounts] = useState<TabCounts | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
@@ -46,8 +72,11 @@ export function App() {
   const [adding, setAdding] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [syncing, setSyncing] = useState(false);
-  const [syncNote, setSyncNote] = useState<string | null>(null);
+  // What the latest check for edits found, and any problem it hit.
+  const [lastCheck, setLastCheck] = useState<{ found: string; problem: string | null } | null>(null);
+  const [docs, setDocs] = useState<DocumentSummary[] | null>(null);
   const syncingRef = useRef(false);
+  const syncedOnOpen = useRef<number | null>(null);
   // `search` is what's typed; `query` follows it after a pause, and is what gets sent to the server.
   const [search, setSearch] = useState("");
   const [query, setQuery] = useState("");
@@ -87,7 +116,7 @@ export function App() {
       setSyncing(true);
       try {
         const results = await api.syncCampaign(campaignId);
-        setSyncNote(`${describeSync(results)} · ${new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`);
+        setLastCheck({ found: describeSync(results), problem: results.find((r) => r.error)?.error ?? null });
         refresh();
       } catch (err) {
         if (!quiet) setError((err as Error).message);
@@ -101,12 +130,64 @@ export function App() {
 
   useEffect(() => {
     if (campaignId === null) return;
-    setSelected(null);
-    setSyncNote(null);
-    sync(true);
+    // A different campaign starts fresh, on its overview.
+    setSelections({});
+    setShowOverview(true);
+    setLastCheck(null);
+    setDocs(null);
+  }, [campaignId]);
+
+  // The campaign's docs, for the sync status and to know whether there's anything to sync.
+  useEffect(() => {
+    if (campaignId === null) return;
+    let cancelled = false;
+    api
+      .listDocuments(campaignId)
+      .then((list) => !cancelled && setDocs(list))
+      .catch(() => !cancelled && setDocs(null));
+    return () => {
+      cancelled = true;
+    };
+  }, [campaignId, refreshKey]);
+
+  const trackedDocs = (docs ?? []).filter(isTracked);
+  const hasTracked = trackedDocs.length > 0;
+
+  // Sync once when a campaign opens, then every few minutes, but only while some doc is tracked.
+  useEffect(() => {
+    if (campaignId === null || !hasTracked) return;
+    if (syncedOnOpen.current !== campaignId) {
+      syncedOnOpen.current = campaignId;
+      sync(true);
+    }
     const timer = window.setInterval(() => sync(true), AUTO_SYNC_MS);
     return () => window.clearInterval(timer);
-  }, [campaignId, sync]);
+  }, [campaignId, hasTracked, sync]);
+
+  // The campaign is only as in sync as its least recently synced doc.
+  const syncedTimes = trackedDocs.map((d) => d.last_synced_at);
+  const lastSynced = syncedTimes.includes(null) ? null : (syncedTimes as string[]).sort()[0] ?? null;
+  const lastUpdated = latest(trackedDocs.map((d) => d.last_updated_at));
+  const docProblem = trackedDocs.find((d) => d.last_error)?.last_error ?? null;
+  const syncStatus: { text: string; title: string; warn: boolean } | null =
+    docs === null
+      ? null
+      : !hasTracked
+        ? {
+            text: docs.some((d) => d.state === "paused") ? "Auto-sync off: every doc is paused" : "Auto-sync off: no docs yet",
+            title: "Nothing is checked for edits until a doc is added or resumed (Docs).",
+            warn: false,
+          }
+        : (lastCheck?.problem ?? docProblem)
+          ? { text: (lastCheck?.problem ?? docProblem)!, title: "The last sync hit a problem. See Docs for details.", warn: true }
+          : {
+              text: lastSynced ? `Last synced ${shortWhen(lastSynced)}` : "Not synced yet",
+              title:
+                `In sync with the docs as of then. They're checked for changes every ${AUTO_SYNC_MS / 60000} minutes` +
+                (lastCheck ? `; the last check found ${lastCheck.found}` : "") +
+                `. Last update received: ${lastUpdated ? shortWhen(lastUpdated) : "never"}.`,
+              warn: false,
+            };
 
   const campaign = campaigns.find((c) => c.id === campaignId) ?? null;
   const tabLabel = TABS.find((t) => t.id === tab)!.label;
@@ -114,11 +195,11 @@ export function App() {
   // Opening something switches to its tab, since an entry or group lives in exactly one category.
   const openEntity = (id: number, category: Category) => {
     setTab(category);
-    setSelected({ kind: "entity", id });
+    select({ kind: "entity", id }, category);
   };
   const openGroup = (id: number, category: Category) => {
     setTab(category);
-    setSelected({ kind: "group", id });
+    select({ kind: "group", id }, category);
   };
   const addCampaign = (c: Campaign) => {
     setCampaigns((list) => [...list, c].sort((a, b) => a.name.localeCompare(b.name)));
@@ -132,7 +213,7 @@ export function App() {
       <header className="toolbar">
         <h1>
           {/* The title goes back to the campaign overview. */}
-          <button className="title-button" title="Campaign overview" onClick={() => setSelected(null)}>
+          <button className="title-button" title="Campaign overview" onClick={() => setShowOverview(true)}>
             Campaign Image Finder
           </button>
         </h1>
@@ -175,13 +256,22 @@ export function App() {
             <button className="secondary with-icon" onClick={() => setDocsOpen(true)}>
               <DocIcon /> Docs
             </button>
-            <button className="secondary with-icon" disabled={syncing} onClick={() => sync(false)}>
+            <button
+              className="secondary with-icon"
+              disabled={syncing || !hasTracked}
+              title={hasTracked ? "Check the docs for edits now" : "No doc is being tracked. Add or resume one in Docs."}
+              onClick={() => sync(false)}
+            >
               <SyncIcon spinning={syncing} /> {syncing ? "Syncing…" : "Sync now"}
             </button>
             <button className="secondary" onClick={() => setAdding(true)}>
               + Add entry
             </button>
-            {syncNote && <span className="sync-note">{syncNote}</span>}
+            {syncStatus && (
+              <span className={syncStatus.warn ? "sync-note sync-note--warn" : "sync-note"} title={syncStatus.title}>
+                {syncStatus.text}
+              </span>
+            )}
           </>
         )}
         <span className={`api-status api-status--${apiStatus}`}>
@@ -209,8 +299,9 @@ export function App() {
                 aria-selected={tab === t.id}
                 className={tab === t.id ? "tab tab--active" : "tab"}
                 onClick={() => {
+                  // Bring back whatever was last open on that tab.
                   setTab(t.id);
-                  setSelected(null);
+                  setShowOverview(false);
                 }}
               >
                 {t.label}
@@ -231,7 +322,8 @@ export function App() {
               </button>
             ))}
           </nav>
-          <main className="workspace">
+          <SplitPanes
+            left={
             <EntityList
               campaignId={campaign.id}
               category={tab}
@@ -241,17 +333,24 @@ export function App() {
               search={search}
               query={query}
               onSearchChange={setSearch}
-              onSelect={(id) => setSelected({ kind: "entity", id })}
-              onSelectGroup={(id) => setSelected({ kind: "group", id })}
+              onSelect={(id) => select({ kind: "entity", id })}
+              onSelectGroup={(id) => select({ kind: "group", id })}
               onError={setError}
+              onChanged={refresh}
             />
-            {selected === null ? (
+            }
+            right={
+            /* The overview is the default: shown from the title, and on any tab with nothing open yet. */
+            selected === null ? (
               <Overview
                 campaignId={campaign.id}
                 campaignName={campaign.name}
                 refreshKey={refreshKey}
                 onOpenEntity={openEntity}
-                onOpenTab={(category) => setTab(category)}
+                onOpenTab={(category) => {
+                  setTab(category);
+                  setShowOverview(false);
+                }}
                 onOpenDocs={() => setDocsOpen(true)}
                 onChanged={refresh}
               />
@@ -264,7 +363,7 @@ export function App() {
                 onSelectEntity={openEntity}
                 onSelectGroup={openGroup}
                 onDeleted={() => {
-                  setSelected(null);
+                  select(null);
                   refresh();
                 }}
               />
@@ -276,10 +375,11 @@ export function App() {
                 onChanged={refresh}
                 onSelect={openEntity}
                 onSelectGroup={openGroup}
-                onDeleted={() => setSelected(null)}
+                onDeleted={() => select(null)}
               />
-            )}
-          </main>
+            )
+            }
+          />
           {docsOpen && (
             <DocsPanel campaignId={campaign.id} campaignName={campaign.name} onClose={() => setDocsOpen(false)} onChanged={refresh} />
           )}
@@ -300,7 +400,8 @@ export function App() {
                 const rest = campaigns.filter((c) => c.id !== deletedId);
                 setCampaigns(rest);
                 setCampaignId(rest[0]?.id ?? null);
-                setSelected(null);
+                setSelections({});
+                setShowOverview(true);
               }}
             />
           )}

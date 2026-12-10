@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { api, type Category, type EntityChanges, type EntityDetail as EntityDetailData, type MentionDetail } from "./api.ts";
 import { EntityPicker } from "./EntityPicker.tsx";
 import { ImagesPanel } from "./ImagesPanel.tsx";
+import { CheckIcon, DismissIcon, GroupIcon, LinkIcon, MergeIcon, RestoreIcon, ReviewedIcon, TrashIcon } from "./icons.tsx";
 
 const CATEGORY_LABELS: Record<Category, string> = {
   portrait: "Portrait",
@@ -216,40 +217,40 @@ export function EntityDetail(props: {
         {entity.origin === "manual" && <span className="badge">added by hand</span>}
         <span className="detail-status__actions">
           {entity.status === "new" && (
-            <button className="secondary" disabled={saving} onClick={() => save({ status: "active" })}>
-              Mark reviewed
+            <button className="secondary action action--ok" disabled={saving} onClick={() => save({ status: "active" })}>
+              <ReviewedIcon /> Mark reviewed
             </button>
           )}
-          <button className="secondary" disabled={saving} onClick={() => setMerging((open) => !open)}>
-            Merge into…
+          <button className="secondary action" disabled={saving} onClick={() => setMerging((open) => !open)}>
+            <MergeIcon /> Merge into…
           </button>
           <button
-            className="secondary"
+            className="secondary action"
             disabled={saving}
             onClick={() => {
               setGroupLabel(entity.group?.label ?? "");
               setGrouping((open) => !open);
             }}
           >
-            Versions…
+            <GroupIcon /> Versions…
           </button>
           {isPlace && (
-            <button className="secondary" disabled={saving} onClick={() => setLinking((open) => !open)}>
-              Link {otherKind}…
+            <button className="secondary action" disabled={saving} onClick={() => setLinking((open) => !open)}>
+              <LinkIcon /> Link {otherKind}…
             </button>
           )}
           {entity.status === "dismissed" ? (
-            <button className="secondary" disabled={saving} onClick={() => save({ status: "active" })}>
-              Restore
+            <button className="secondary action" disabled={saving} onClick={() => save({ status: "active" })}>
+              <RestoreIcon /> Restore
             </button>
           ) : (
-            <button className="secondary" disabled={saving} onClick={() => save({ status: "dismissed" })}>
-              Dismiss
+            <button className="secondary action action--faint-danger" disabled={saving} onClick={() => save({ status: "dismissed" })}>
+              <DismissIcon /> Dismiss
             </button>
           )}
           {canDelete && (
-            <button className="secondary danger" disabled={saving} onClick={remove}>
-              Delete
+            <button className="secondary action danger" disabled={saving} onClick={remove}>
+              <TrashIcon /> Delete
             </button>
           )}
         </span>
@@ -336,10 +337,9 @@ export function EntityDetail(props: {
         <div className="action-box action-box--warn">
           <p>
             This might be the same as{" "}
-            <button className="link-button" onClick={() => props.onSelect(duplicate.id, duplicate.category)}>
+            <button className="ref" onClick={() => props.onSelect(duplicate.id, duplicate.category)}>
               {duplicate.name}
             </button>
-            .
           </p>
           <div className="detail-actions">
             <button disabled={saving} onClick={() => mergeInto(duplicate.id, duplicate.category)}>
@@ -352,8 +352,9 @@ export function EntityDetail(props: {
         </div>
       )}
 
-      <div className="detail-line names">
+      <div className="detail-row">
         <span className="detail-label">Also called</span>
+        <div className="ref-list">
         {otherNames.map((alias) => (
           <span key={alias} className="name-chip">
             {alias}
@@ -383,50 +384,74 @@ export function EntityDetail(props: {
             });
           }}
         />
+        </div>
       </div>
 
       {entity.group && (
-        <p className="detail-line">
-          <span className="detail-label">Versions in</span>{" "}
-          <button className="link-button" title="Open the group" onClick={() => props.onSelectGroup(entity.group!.id, entity.category)}>
-            {entity.group.label}
-          </button>
-          {": "}
-          {entity.group.members.map((m, i) => (
-            <span key={m.id}>
-              {i > 0 && ", "}
-              {m.id === entity.id ? (
-                <strong>{m.name}</strong>
-              ) : (
-                <button className="link-button" onClick={() => props.onSelect(m.id, entity.category)}>
-                  {m.name}
-                </button>
+        <>
+          {/* The group itself, kept apart from the list of its other versions. */}
+          <div className="detail-row">
+            <span className="detail-label">In group</span>
+            <div className="ref-list">
+              <button
+                className="group-link"
+                title="Open the group"
+                onClick={() => props.onSelectGroup(entity.group!.id, entity.category)}
+              >
+                <GroupIcon />
+                {entity.group.label}
+              </button>
+              {entity.group_source === "suggested" && (
+                <>
+                  <span className="badge" title="Grouped automatically by sync">
+                    suggested
+                  </span>
+                  <button
+                    className="link-button keep-button"
+                    disabled={saving}
+                    title="Keep this entry in the group. Sync won't change it, and the badge goes away."
+                    onClick={() => run(async () => apply(await api.keepGroupMembership(entity.id), false))}
+                  >
+                    <CheckIcon /> Keep
+                  </button>
+                </>
               )}
-            </span>
-          ))}{" "}
-          {entity.group_source === "suggested" && (
-            <span className="badge" title="Grouped automatically by sync">
-              suggested
-            </span>
-          )}{" "}
-          <button
-            className="link-button"
-            disabled={saving}
-            title="Take this entry out of the group. Sync won't group it again."
-            onClick={() => run(async () => apply(await api.ungroup(entity.id), false))}
-          >
-            Remove from group
-          </button>
-        </p>
+              <button
+                className="link-button"
+                disabled={saving}
+                title="Take this entry out of the group. Sync won't group it again."
+                onClick={() => run(async () => apply(await api.ungroup(entity.id), false))}
+              >
+                Remove from group
+              </button>
+            </div>
+          </div>
+          <div className="detail-row">
+            <span className="detail-label">Other versions</span>
+            <div className="ref-list">
+              {entity.group.members.length <= 1 ? (
+                <span className="hint">None yet.</span>
+              ) : (
+                entity.group.members
+                  .filter((m) => m.id !== entity.id)
+                  .map((m) => (
+                    <button key={m.id} className="ref" onClick={() => props.onSelect(m.id, entity.category)}>
+                      {m.name}
+                    </button>
+                  ))
+              )}
+            </div>
+          </div>
+        </>
       )}
 
       {entity.linked.length > 0 && (
-        <div className="detail-line">
+        <div className="detail-row">
           <span className="detail-label">{entity.category === "scene" ? "Battlemaps" : "Scenes"}</span>
           <ul className="link-list">
             {entity.linked.map((l) => (
               <li key={`${l.link_id}-${l.id}`}>
-                <button className="link-button" onClick={() => props.onSelect(l.id, l.category)}>
+                <button className="ref" onClick={() => props.onSelect(l.id, l.category)}>
                   {l.name}
                 </button>{" "}
                 {l.via_group === 1 && (
@@ -435,9 +460,24 @@ export function EntityDetail(props: {
                   </span>
                 )}{" "}
                 {l.origin === "suggested" && (
-                  <span className="badge" title="Linked automatically by sync">
-                    suggested
-                  </span>
+                  <>
+                    <span className="badge" title="Linked automatically by sync">
+                      suggested
+                    </span>{" "}
+                    <button
+                      className="link-button keep-button"
+                      disabled={saving}
+                      title="Keep this link. The badge goes away."
+                      onClick={() =>
+                        run(async () => {
+                          await api.keepLink(l.link_id);
+                          await reload();
+                        })
+                      }
+                    >
+                      <CheckIcon /> Keep
+                    </button>
+                  </>
                 )}{" "}
                 <button
                   className="link-button"
