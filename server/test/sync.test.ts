@@ -219,6 +219,28 @@ describe("SyncService", () => {
     assert.equal((await sync.syncCampaign(campaignId)).length, 1);
   });
 
+  test("a manual sync of all docs includes paused ones and leaves them paused", async () => {
+    const { document } = await sync.addDocument(campaignId, DOC_URL);
+    sync.pause(document.id);
+    google.put(DOC_ID, "Doc", ["A new paragraph written while paused."]);
+
+    const results = await sync.syncCampaign(campaignId, { includePaused: true });
+    assert.equal(results.length, 1);
+    assert.equal(results[0]!.status, "succeeded");
+    assert.equal(results[0]!.chunksAdded, 1);
+    assert.equal(sync.getDocument(document.id).state, "paused");
+    assert.deepEqual(liveTexts(document.id), ["A new paragraph written while paused."]);
+
+    // Losing access while paused records the error but keeps it paused.
+    google.files.get(DOC_ID)!.status = 403;
+    const failed = await sync.syncCampaign(campaignId, { includePaused: true });
+    assert.equal(failed[0]!.status, "failed");
+    assert.equal(sync.getDocument(document.id).state, "paused");
+    assert.ok(sync.getDocument(document.id).last_error);
+    // The automatic sync still skips it.
+    assert.deepEqual(await sync.syncCampaign(campaignId), []);
+  });
+
   test("a check that finds no changes still counts as synced; last updated only moves when updates come in", async () => {
     const { document } = await sync.addDocument(campaignId, DOC_URL);
     const [added] = sync.listDocuments(campaignId);

@@ -31,10 +31,21 @@ export function registerDocumentRoutes(app: FastifyInstance, sync: SyncService) 
     async (request, reply) => reply.code(201).send(await sync.addDocument(request.params.campaignId, request.body.url)),
   );
 
-  app.post<{ Params: { campaignId: number } }>(
+  // With includePaused, paused docs are synced once too, and stay paused.
+  app.post<{ Params: { campaignId: number }; Body: { includePaused?: boolean } | undefined }>(
     "/api/campaigns/:campaignId/sync",
-    { schema: { params: idParam("campaignId") } },
-    async (request) => sync.syncCampaign(request.params.campaignId),
+    {
+      schema: {
+        params: idParam("campaignId"),
+        body: {
+          type: ["object", "null"],
+          additionalProperties: false,
+          properties: { includePaused: { type: "boolean" } },
+        },
+      },
+    },
+    async (request) =>
+      sync.syncCampaign(request.params.campaignId, { includePaused: request.body?.includePaused ?? false }),
   );
 
   app.post<{ Params: { documentId: number }; Body: { force?: boolean } | undefined }>(

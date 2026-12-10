@@ -40,8 +40,8 @@ The hard parts are the data model and sync. The docs keep growing, and the app h
 
 ## 4. Workflow
 
-0. **Set up a campaign** (once): create a campaign such as "Myridia" and add its doc or docs by pasting each doc's URL. Docs can be added, paused or removed later (section 6.1). Everything below happens inside the selected campaign.
-1. **Sync** runs when the app starts, when I click *Sync now*, when a paused doc is resumed, and every few minutes while the app is open and at least one doc is tracked. With no tracked docs, automatic sync is off. Being *in sync* means the last check succeeded, whether or not it found changes. The toolbar shows when the app was last in sync with every tracked doc, and its tooltip shows when updates last came in. New entities show up in their tabs marked **new**. The app never prompts me for anything.
+0. **Set up a campaign** (once): create a campaign such as "Myridia" and add its doc or docs by pasting each doc's URL. Docs can be added, made cold (auto-sync paused) or hot again, or removed later (section 6.1). Everything below happens inside the selected campaign.
+1. **Sync** runs when the app starts, when I click *Sync now*, when a cold doc's auto-sync is resumed, and automatically while the app is open and at least one doc is hot. The auto-sync interval is a campaign setting (`auto_sync_minutes`, 5 by default, 1 to 1440) and is counted from the end of the latest sync, so a manual *Sync now* restarts the wait. If the browser delayed the timer (a background tab, a sleeping computer), an overdue auto-sync runs on returning to the tab. With no hot docs, automatic sync is off. Being *in sync* means the last check succeeded, whether or not it found changes. Every doc the campaign has a link to is *tracked*. A tracked doc is **hot** while it's auto-synced and **cold** once its auto-sync is paused (stored state `paused`; section 6.1). Automatic sync and plain *Sync now* only check hot docs. While any doc is cold, *Sync now* turns into a split button whose menu can also **sync all docs, including cold ones**; that syncs each cold doc once and leaves it cold. The toolbar shows how many docs are hot and cold, when the app was last in sync with **every** doc (the oldest `last_synced_at`), and, when some docs are hot and others cold, a separate note for when the hot docs alone were all in sync. Tooltips show what the last check found, when updates last came in, and when the next auto-sync is due. New entities show up in their tabs marked **new**. The app never prompts me for anything.
 2. **Browse** the five tabs: *Portraits, Creatures, Scenes, Battlemaps, Items*. Entries can be sorted by name, by mention count, by first appearance in the doc, or by recently added, and filtered by status or "has images." The default view hides dismissed and orphaned entries. A view switch with counts, such as *Orphaned (3) · Dismissed (12) · All*, shows them, and from there I can restore or permanently delete an entry.
 3. **Review** an entity when I choose. Its page shows the mentions (doc excerpts) and any appearance details the extraction found. From there I can rename, recategorize, dismiss, merge it with another entity, put it in a group, or link a scene to a battlemap.
 4. **Describe** the entity. It has one description, which I write. The app may pre-fill it from appearance details in the doc.
@@ -111,10 +111,10 @@ Extraction and resolution run per campaign: the entity list sent to Claude only 
 | Action | What happens |
 |---|---|
 | **Add** | Paste a doc URL into a campaign. The app checks that it can read the doc, stores it as `active`, and runs a first sync, which extracts every chunk. If the doc was removed from this campaign before, it's reactivated rather than added twice. |
-| **Pause** | State becomes `paused`. Sync skips the doc. Its chunks, mentions and entities are kept as they are. |
-| **Resume** | State returns to `active`, and the doc syncs right away to pick up whatever changed while it was paused. |
+| **Pause auto-sync** | The doc turns **cold**: state becomes `paused`. Automatic sync and plain *Sync now* skip it. Its chunks, mentions and entities are kept as they are. *Sync all docs, including cold* still syncs it once, and it stays cold afterward; if it can't be read then, the error is recorded but it stays cold. |
+| **Resume auto-sync** | The doc turns **hot** again: state returns to `active`, and it syncs right away to pick up whatever changed while it was cold. |
 | **Remove** | State becomes `removed`. A final sync run marks all its chunks removed, so entities that only this doc mentioned become orphaned. **My work is never deleted:** entities with a description, images, a group, links or manual edits stay. An optional checkbox also deletes the doc's untouched entities (still `new`, no description, no images). |
-| **Unavailable** | The doc was deleted in Drive or access was lost. Sync records the error, sets the state to `unavailable`, and changes nothing else. Fixing access and syncing again sets it back to `active`. |
+| **Unavailable** | (Still hot.) The doc was deleted in Drive or access was lost. Sync records the error, sets the state to `unavailable`, and changes nothing else. Fixing access and syncing again sets it back to `active`. |
 
 Moving a doc to another campaign isn't supported in v1. Remove it and add it to the other campaign.
 
@@ -166,6 +166,7 @@ erDiagram
         int id PK
         text name UK
         text export_folder
+        int auto_sync_minutes
         text created_at
     }
     DOCUMENT {
@@ -329,7 +330,7 @@ erDiagram
 
 ```
 ┌───────────────────────────────────────────────────────────────────────┐
-│ Campaign: [Myridia ▾]  [Docs ⚙]   Synced 2 min ago [Sync now] [+ Add] │
+│ Campaign: [Myridia ▾⚙] [Docs] [Sync now|▾] [+ Add]  2 hot, 1 cold · All docs in sync as of 9:15 AM · Hot docs in sync as of 2:15 PM │
 ├───────────────────────────────────────────────────────────────────────┤
 │ Portraits | Creatures | Scenes | Battlemaps | Items                   │
 ├──────────────────────────────┬────────────────────────────────────────┤
@@ -346,7 +347,7 @@ erDiagram
 └──────────────────────────────┴────────────────────────────────────────┘
 ```
 
-The list supports multi-select for merge and group. **Docs ⚙** opens the current campaign's doc list, with each doc's state, when it was last in sync (`last_synced_at`), when it last sent updates (derived from `SYNC_RUN`), and its last error, plus buttons to add, pause, resume and remove docs. **+ Add** adds an entity by hand.
+The list supports multi-select for merge and group. **Docs ⚙** opens the current campaign's doc list, with each doc's state, when it was last in sync (`last_synced_at`), when it last sent updates (derived from `SYNC_RUN`), and its last error, plus buttons to add docs, pause or resume their auto-sync, and remove them. **+ Add** adds an entity by hand.
 
 ## 12. Build plan
 

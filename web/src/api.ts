@@ -6,6 +6,8 @@ export interface Campaign {
   id: number;
   name: string;
   export_folder: string | null;
+  /** How often an open app auto-syncs the campaign's hot docs. */
+  auto_sync_minutes: number;
   created_at: string;
 }
 
@@ -321,7 +323,7 @@ export const api = {
   batchStatus: (batchId: number) => request<BatchStatus>(`/api/image-search-batch/${batchId}`),
 
   campaignSettings: (campaignId: number) => request<CampaignSettings>(`/api/campaigns/${campaignId}/settings`),
-  updateCampaign: (campaignId: number, changes: { name?: string; exportFolder?: string | null }) =>
+  updateCampaign: (campaignId: number, changes: { name?: string; exportFolder?: string | null; autoSyncMinutes?: number }) =>
     request<CampaignSettings>(`/api/campaigns/${campaignId}`, { method: "PATCH", body: JSON.stringify(changes) }),
   deleteCampaign: (campaignId: number) => request<null>(`/api/campaigns/${campaignId}`, { method: "DELETE" }),
   exportCampaign: (campaignId: number) => post<ExportResult>(`/api/campaigns/${campaignId}/export`),
@@ -338,9 +340,11 @@ export const api = {
   listDocuments: (campaignId: number) => request<DocumentSummary[]>(`/api/campaigns/${campaignId}/documents`),
   addDocument: (campaignId: number, url: string) =>
     post<{ document: DocumentSummary; sync: SyncResult }>(`/api/campaigns/${campaignId}/documents`, { url }),
-  syncCampaign: (campaignId: number) => post<SyncResult[]>(`/api/campaigns/${campaignId}/sync`),
+  /** Syncs the hot docs; with `includeCold`, the cold (paused) ones too, which stay cold. */
+  syncCampaign: (campaignId: number, includeCold = false) =>
+    post<SyncResult[]>(`/api/campaigns/${campaignId}/sync`, { includePaused: includeCold }),
   pauseDocument: (documentId: number) => post<DocumentSummary>(`/api/documents/${documentId}/pause`),
-  /** Resumes tracking and syncs the doc right away. */
+  /** Resumes auto-sync (the doc turns hot) and syncs it right away. */
   resumeDocument: (documentId: number) =>
     post<{ document: DocumentSummary; sync: SyncResult }>(`/api/documents/${documentId}/resume`),
   removeDocument: (documentId: number, deleteUntouched: boolean) =>

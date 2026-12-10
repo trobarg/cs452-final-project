@@ -15,6 +15,8 @@ export interface Campaign {
   id: number;
   name: string;
   export_folder: string | null;
+  /** How often an open app auto-syncs the campaign's hot docs. */
+  auto_sync_minutes: number;
   created_at: string;
 }
 
@@ -59,7 +61,7 @@ export function buildApp(
   }));
 
   app.get("/api/campaigns", async () =>
-    db.prepare("SELECT id, name, export_folder, created_at FROM campaign ORDER BY name").all() as Campaign[],
+    db.prepare("SELECT id, name, export_folder, auto_sync_minutes, created_at FROM campaign ORDER BY name").all() as Campaign[],
   );
 
   app.post<{ Body: { name: string } }>(
@@ -79,7 +81,7 @@ export function buildApp(
       if (!name) return reply.code(400).send({ error: "Campaign name can't be blank." });
       try {
         const campaign = db
-          .prepare("INSERT INTO campaign (name) VALUES (?) RETURNING id, name, export_folder, created_at")
+          .prepare("INSERT INTO campaign (name) VALUES (?) RETURNING id, name, export_folder, auto_sync_minutes, created_at")
           .get(name) as Campaign;
         return reply.code(201).send(campaign);
       } catch (err) {

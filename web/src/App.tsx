@@ -2,13 +2,15 @@ import { useCallback, useEffect, useRef, useState, type SyntheticEvent } from "r
 import { api, type Campaign, type Category, type DocumentSummary, type GoogleStatus, type SyncResult, type TabCounts } from "./api.ts";
 import { CampaignSettings } from "./CampaignSettings.tsx";
 import { DocsPanel } from "./DocsPanel.tsx";
+import { DEFAULT_AUTO_SYNC_MINUTES, HOT_COLD_HELP, docStatus, isHot, latest, plural, shortWhen } from "./docStatus.ts";
 import { EntityDetail } from "./EntityDetail.tsx";
 import { EntityList, type Selection } from "./EntityList.tsx";
 import { GroupDetail } from "./GroupDetail.tsx";
-import { DocIcon, GearIcon, SyncIcon } from "./icons.tsx";
+import { DocIcon, GearIcon } from "./icons.tsx";
 import { Modal, ModalHeader } from "./Modal.tsx";
 import { Overview } from "./Overview.tsx";
 import { SplitPanes } from "./Splitter.tsx";
+import { SyncButton } from "./SyncButton.tsx";
 
 const TABS: { id: Category; label: string }[] = [
   { id: "portrait", label: "Portraits" },
@@ -18,8 +20,6 @@ const TABS: { id: Category; label: string }[] = [
   { id: "item", label: "Items" },
 ];
 
-/** How often an open app checks the docs for changes. */
-const AUTO_SYNC_MS = 5 * 60 * 1000;
 
 /** What the last check for edits found. */
 function describeSync(results: SyncResult[]): string {
@@ -30,19 +30,6 @@ function describeSync(results: SyncResult[]): string {
   return `${added} paragraphs added, ${removed} removed, ${entities} new entries`;
 }
 
-/** A time, with the date only when it isn't today. */
-function shortWhen(iso: string): string {
-  const date = new Date(iso);
-  const time = date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-  return date.toDateString() === new Date().toDateString()
-    ? time
-    : `${date.toLocaleDateString([], { month: "short", day: "numeric" })}, ${time}`;
-}
-
-const latest = (values: (string | null)[]) => values.filter((v): v is string => v !== null).sort().at(-1) ?? null;
-
-/** Docs that sync checks: active ones, and unavailable ones (to notice when access comes back). */
-const isTracked = (doc: DocumentSummary) => doc.state === "active" || doc.state === "unavailable";
 
 export function App() {
   const [campaigns, setCampaigns] = useState<Campaign[]>([]);
@@ -76,7 +63,9 @@ export function App() {
   const [lastCheck, setLastCheck] = useState<{ found: string; problem: string | null } | null>(null);
   const [docs, setDocs] = useState<DocumentSummary[] | null>(null);
   const syncingRef = useRef(false);
-  const syncedOnOpen = useRef<number | null>(null);
+  // When the latest campaign sync (automatic or manual) finished. The next
+  // auto-sync is counted from here, so a manual sync restarts the wait.
+  const [lastSyncAt, setLastSyncAt] = useState<number | null>(null);
   // `search` is what's typed; `query` follows it after a pause, and is what gets sent to the server.
   const [search, setSearch] = useState("");
   const [query, setQuery] = useState("");
@@ -108,14 +97,15 @@ export function App() {
   }, [campaignId, refreshKey, query]);
 
   // `quiet` syncs (on open and on the timer) don't report problems like a
-  // missing Google sign-in; the Sync now button does.
+  // missing Google sign-in; the Sync now button does. Only a manual sync
+  // can include cold (paused) docs.
   const sync = useCallback(
-    async (quiet: boolean) => {
+    async (quiet: boolean, includeCold = false) => {
       if (campaignId === null || syncingRef.current) return;
       syncingRef.current = true;
       setSyncing(true);
       try {
-        const results = await api.syncCampaign(campaignId);
+        const results = await api.syncCampaign(campaignId, includeCold);
         setLastCheck({ found: describeSync(results), problem: results.find((r) => r.error)?.error ?? null });
         refresh();
       } catch (err) {
@@ -123,6 +113,7 @@ export function App() {
       } finally {
         syncingRef.current = false;
         setSyncing(false);
+        setLastSyncAt(Date.now());
       }
     },
     [campaignId, refresh],
@@ -134,6 +125,7 @@ export function App() {
     setSelections({});
     setShowOverview(true);
     setLastCheck(null);
+    setLastSyncAt(null);
     setDocs(null);
   }, [campaignId]);
 
@@ -150,44 +142,75 @@ export function App() {
     };
   }, [campaignId, refreshKey]);
 
-  const trackedDocs = (docs ?? []).filter(isTracked);
-  const hasTracked = trackedDocs.length > 0;
+  const hotDocs = (docs ?? []).filter(isHot);
+  const hasHot = hotDocs.length > 0;
 
-  // Sync once when a campaign opens, then every few minutes, but only while some doc is tracked.
+  // How often this campaign auto-syncs (campaign settings), and when the next one is due.
+  const autoSyncMinutes = campaigns.find((c) => c.id === campaignId)?.auto_sync_minutes ?? DEFAULT_AUTO_SYNC_MINUTES;
+  const autoSyncMs = autoSyncMinutes * 60 * 1000;
+  const nextAutoSync = lastSyncAt !== null ? lastSyncAt + autoSyncMs : null;
+
+  // Sync once when a campaign opens, then again each interval after the
+  // latest sync finished (so a manual sync restarts the wait), but only while some doc is hot.
   useEffect(() => {
-    if (campaignId === null || !hasTracked) return;
-    if (syncedOnOpen.current !== campaignId) {
-      syncedOnOpen.current = campaignId;
+    if (campaignId === null || !hasHot) return;
+    if (nextAutoSync === null) {
+      // Nothing synced yet since the campaign opened (or the page reloaded).
+      // When this finishes, lastSyncAt is set and the next one gets scheduled.
       sync(true);
+      return;
     }
-    const timer = window.setInterval(() => sync(true), AUTO_SYNC_MS);
-    return () => window.clearInterval(timer);
-  }, [campaignId, hasTracked, sync]);
+    const timer = window.setTimeout(() => sync(true), Math.max(0, nextAutoSync - Date.now()));
+    // Browsers delay timers in background tabs and while the computer sleeps,
+    // so also sync on coming back to the tab if one is overdue.
+    const onVisible = () => {
+      if (document.visibilityState === "visible" && Date.now() >= nextAutoSync) sync(true);
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [campaignId, hasHot, sync, nextAutoSync]);
 
-  // The campaign is only as in sync as its least recently synced doc.
-  const syncedTimes = trackedDocs.map((d) => d.last_synced_at);
-  const lastSynced = syncedTimes.includes(null) ? null : (syncedTimes as string[]).sort()[0] ?? null;
-  const lastUpdated = latest(trackedDocs.map((d) => d.last_updated_at));
-  const docProblem = trackedDocs.find((d) => d.last_error)?.last_error ?? null;
-  const syncStatus: { text: string; title: string; warn: boolean } | null =
-    docs === null
-      ? null
-      : !hasTracked
-        ? {
-            text: docs.some((d) => d.state === "paused") ? "Auto-sync off: every doc is paused" : "Auto-sync off: no docs yet",
-            title: "Nothing is checked for edits until a doc is added or resumed (Docs).",
-            warn: false,
-          }
-        : (lastCheck?.problem ?? docProblem)
-          ? { text: (lastCheck?.problem ?? docProblem)!, title: "The last sync hit a problem. See Docs for details.", warn: true }
-          : {
-              text: lastSynced ? `Last synced ${shortWhen(lastSynced)}` : "Not synced yet",
-              title:
-                `In sync with the docs as of then. They're checked for changes every ${AUTO_SYNC_MS / 60000} minutes` +
-                (lastCheck ? `; the last check found ${lastCheck.found}` : "") +
-                `. Last update received: ${lastUpdated ? shortWhen(lastUpdated) : "never"}.`,
-              warn: false,
-            };
+  // The toolbar's notes: hot and cold counts, when every doc was last in sync,
+  // when the hot ones were (only when that differs), and any problem.
+  const liveDocs = (docs ?? []).filter((d) => d.state !== "removed");
+  const status = docStatus(liveDocs);
+  const lastUpdated = latest(liveDocs.map((d) => d.last_updated_at));
+  const found = lastCheck ? ` The last check found ${lastCheck.found}.` : "";
+  const received = ` Last update received: ${lastUpdated ? shortWhen(lastUpdated) : "never"}.`;
+  const autoSync = hasHot
+    ? ` Hot docs auto-sync every ${plural(autoSyncMinutes, "minute")} after the latest sync (set in campaign settings)` +
+      (nextAutoSync ? `; next at ${shortWhen(new Date(nextAutoSync).toISOString())}.` : ".")
+    : " Auto-sync is off while every doc is cold.";
+  const notes: { text: string; title: string }[] = [];
+  if (docs !== null) {
+    notes.push({
+      text: status.countText,
+      title: status.tracked === 0 ? "Add a doc in Docs to start syncing." : HOT_COLD_HELP + autoSync,
+    });
+    if (status.tracked > 0) {
+      notes.push({
+        text: status.allSynced
+          ? `All docs in sync as of ${shortWhen(status.allSynced)}`
+          : liveDocs.some((d) => d.last_synced_at)
+            ? "Not every doc synced yet"
+            : "Not synced yet",
+        title:
+          (status.allSynced
+            ? "Every doc, hot and cold, was in sync with the app as of then."
+            : "Some doc hasn't synced successfully yet.") + found + received + autoSync,
+      });
+    }
+    if (status.hot > 0 && status.cold > 0) {
+      notes.push({
+        text: status.hotSynced ? `Hot docs in sync as of ${shortWhen(status.hotSynced)}` : "Hot docs not all synced yet",
+        title: "Every hot doc was in sync with the app as of then." + found + autoSync,
+      });
+    }
+  }
+  const problem = lastCheck?.problem ?? liveDocs.find((d) => d.last_error)?.last_error ?? null;
 
   const campaign = campaigns.find((c) => c.id === campaignId) ?? null;
   const tabLabel = TABS.find((t) => t.id === tab)!.label;
@@ -256,22 +279,39 @@ export function App() {
             <button className="secondary with-icon" onClick={() => setDocsOpen(true)}>
               <DocIcon /> Docs
             </button>
-            <button
-              className="secondary with-icon"
-              disabled={syncing || !hasTracked}
-              title={hasTracked ? "Check the docs for edits now" : "No doc is being tracked. Add or resume one in Docs."}
-              onClick={() => sync(false)}
-            >
-              <SyncIcon spinning={syncing} /> {syncing ? "Syncing…" : "Sync now"}
-            </button>
+            <SyncButton
+              syncing={syncing}
+              hot={status.hot}
+              cold={status.cold}
+              onSync={(includeCold) => sync(false, includeCold)}
+            />
             <button className="secondary" onClick={() => setAdding(true)}>
               + Add entry
             </button>
-            {syncStatus && (
-              <span className={syncStatus.warn ? "sync-note sync-note--warn" : "sync-note"} title={syncStatus.title}>
-                {syncStatus.text}
-              </span>
-            )}
+            <span className="sync-notes">
+              {notes.map((note, i) => (
+                <span key={i} className="sync-notes__item">
+                  {i > 0 && (
+                    <span className="sync-notes__sep" aria-hidden>
+                      ·
+                    </span>
+                  )}
+                  <span className="sync-note" title={note.title}>
+                    {note.text}
+                  </span>
+                </span>
+              ))}
+              {problem && (
+                <>
+                  <span className="sync-notes__sep" aria-hidden>
+                    ·
+                  </span>
+                  <span className="sync-note sync-note--warn" title={`${problem} See Docs for details.`}>
+                    {problem}
+                  </span>
+                </>
+              )}
+            </span>
           </>
         )}
         <span className={`api-status api-status--${apiStatus}`}>
@@ -390,9 +430,15 @@ export function App() {
                 setSettingsOpen(false);
                 refresh();
               }}
-              onRenamed={(renamed) =>
+              onUpdated={(updated) =>
                 setCampaigns((list) =>
-                  list.map((c) => (c.id === renamed.id ? { ...c, name: renamed.name } : c)).sort((a, b) => a.name.localeCompare(b.name)),
+                  list
+                    .map((c) =>
+                      c.id === updated.id
+                        ? { ...c, name: updated.name, export_folder: updated.export_folder, auto_sync_minutes: updated.auto_sync_minutes }
+                        : c,
+                    )
+                    .sort((a, b) => a.name.localeCompare(b.name)),
                 )
               }
               onDeleted={(deletedId) => {

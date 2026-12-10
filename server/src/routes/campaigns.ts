@@ -10,7 +10,7 @@ const idParam = (name: string) => ({
   properties: { [name]: { type: "integer", minimum: 1 } },
 });
 
-/** Campaign settings (rename, export folder, delete) and exporting images for Foundry. */
+/** Campaign settings (rename, auto-sync frequency, export folder, delete) and exporting images for Foundry. */
 export function registerCampaignRoutes(
   app: FastifyInstance,
   db: DB,
@@ -18,9 +18,9 @@ export function registerCampaignRoutes(
 ) {
   const { exporter, images } = options;
   const campaign = (id: number) => {
-    const row = db.prepare("SELECT id, name, export_folder, created_at FROM campaign WHERE id = ?").get(id);
+    const row = db.prepare("SELECT id, name, export_folder, auto_sync_minutes, created_at FROM campaign WHERE id = ?").get(id);
     if (!row) throw notFound("That campaign doesn't exist.");
-    return row as { id: number; name: string; export_folder: string | null; created_at: string };
+    return row as { id: number; name: string; export_folder: string | null; auto_sync_minutes: number; created_at: string };
   };
 
   app.get<{ Params: { campaignId: number } }>(
@@ -29,7 +29,7 @@ export function registerCampaignRoutes(
     async (request) => ({ ...campaign(request.params.campaignId), suggestedFolder: exporter.suggestedFolder() }),
   );
 
-  app.patch<{ Params: { campaignId: number }; Body: { name?: string; exportFolder?: string | null } }>(
+  app.patch<{ Params: { campaignId: number }; Body: { name?: string; exportFolder?: string | null; autoSyncMinutes?: number } }>(
     "/api/campaigns/:campaignId",
     {
       schema: {
@@ -41,6 +41,8 @@ export function registerCampaignRoutes(
           properties: {
             name: { type: "string", minLength: 1, maxLength: 200 },
             exportFolder: { type: ["string", "null"], maxLength: 1000 },
+            // From once a minute to once a day.
+            autoSyncMinutes: { type: "integer", minimum: 1, maximum: 1440 },
           },
         },
       },
@@ -61,6 +63,9 @@ export function registerCampaignRoutes(
         }
       }
       if (request.body.exportFolder !== undefined) exporter.setFolder(id, request.body.exportFolder);
+      if (request.body.autoSyncMinutes !== undefined) {
+        db.prepare("UPDATE campaign SET auto_sync_minutes = ? WHERE id = ?").run(request.body.autoSyncMinutes, id);
+      }
       return { ...campaign(id), suggestedFolder: exporter.suggestedFolder() };
     },
   );

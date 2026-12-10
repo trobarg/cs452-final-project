@@ -1,10 +1,12 @@
 import { useEffect, useState, type SyntheticEvent } from "react";
 import { api, type DocumentSummary, type SyncResult } from "./api.ts";
+import { HOT_COLD_HELP } from "./docStatus.ts";
 import { Modal, ModalHeader } from "./Modal.tsx";
 
+// Hot docs are auto-synced; cold ones have auto-sync paused (docStatus.ts).
 const STATE_LABELS: Record<DocumentSummary["state"], string> = {
-  active: "Syncing",
-  paused: "Paused",
+  active: "Hot",
+  paused: "Cold",
   removed: "Removed",
   unavailable: "Unavailable",
 };
@@ -16,11 +18,11 @@ function when(iso: string | null): string {
 /** What a sync of one doc did, in a sentence. */
 function describe(title: string | null, sync: SyncResult): string {
   if (sync.error) return `"${title}": ${sync.error}`;
-  if (sync.status === "skipped") return `"${title}" is back, with no edits since it was paused.`;
-  return `"${title}" is back: ${sync.chunksAdded} paragraphs added, ${sync.chunksRemoved} removed, ${sync.entitiesCreated} new entries.`;
+  if (sync.status === "skipped") return `"${title}" is hot again, with no edits since auto-sync was paused.`;
+  return `"${title}" is hot again: ${sync.chunksAdded} paragraphs added, ${sync.chunksRemoved} removed, ${sync.entitiesCreated} new entries.`;
 }
 
-/** The docs that feed a campaign: add, pause, resume and remove (SPEC.md 6.1). */
+/** The docs that feed a campaign: add, pause or resume auto-sync (cold or hot), and remove (SPEC.md 6.1). */
 export function DocsPanel(props: { campaignId: number; campaignName: string; onClose: () => void; onChanged: () => void }) {
   const [docs, setDocs] = useState<DocumentSummary[] | null>(null);
   const [url, setUrl] = useState("");
@@ -86,7 +88,10 @@ export function DocsPanel(props: { campaignId: number; campaignName: string; onC
                 <a href={`https://docs.google.com/document/d/${doc.google_file_id}/edit`} target="_blank" rel="noreferrer">
                   {doc.title ?? "Untitled doc"}
                 </a>
-                <span className={`badge${doc.state === "unavailable" ? " badge--warn" : doc.state === "active" ? " badge--ok" : ""}`}>
+                <span
+                  className={`badge${doc.state === "unavailable" ? " badge--warn" : doc.state === "active" ? " badge--ok" : ""}`}
+                  title={doc.state === "unavailable" ? "Hot, but the app can't read it right now." : HOT_COLD_HELP}
+                >
                   {STATE_LABELS[doc.state]}
                 </span>
               </div>
@@ -101,19 +106,24 @@ export function DocsPanel(props: { campaignId: number; campaignName: string; onC
                   <button
                     className="secondary"
                     disabled={!!busy}
-                    title="Start tracking this doc again. It syncs right away to catch up on edits made while paused."
+                    title="Make this doc hot again. It syncs right away to catch up on edits made while it was cold."
                     onClick={() =>
-                      run("Resuming and syncing. If the doc changed a lot, reading it can take a few minutes…", async () => {
+                      run("Resuming auto-sync and syncing. If the doc changed a lot, reading it can take a few minutes…", async () => {
                         const { document, sync } = await api.resumeDocument(doc.id);
                         return describe(document.title, sync);
                       })
                     }
                   >
-                    Resume
+                    Resume auto-sync
                   </button>
                 ) : (
-                  <button className="secondary" disabled={!!busy} onClick={() => run("Pausing…", () => api.pauseDocument(doc.id).then(() => {}))}>
-                    Pause
+                  <button
+                    className="secondary"
+                    disabled={!!busy}
+                    title="Make this doc cold: auto-sync skips it until resumed, though Sync all docs still syncs it."
+                    onClick={() => run("Pausing auto-sync…", () => api.pauseDocument(doc.id).then(() => {}))}
+                  >
+                    Pause auto-sync
                   </button>
                 )}
                 <button className="secondary" disabled={!!busy} onClick={() => { setRemoving(doc); setDeleteUntouched(false); }}>

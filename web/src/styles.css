@@ -49,6 +49,8 @@
   --bad-soft: color-mix(in srgb, var(--bad) 70%, var(--text));
   --bad-border: color-mix(in srgb, var(--bad) 30%, var(--border));
   --backdrop: rgb(0 0 0 / 45%); /* behind a dialog */
+  --menu-shadow: rgb(0 0 0 / 18%); /* under a dropdown menu */
+  --menu-hover: color-mix(in srgb, var(--accent) 10%, transparent); /* the menu item under the pointer */
 
   /* The image lightbox is always dark, whatever the page's mode. */
   --lightbox-bg: rgb(0 0 0 / 88%);
@@ -61,6 +63,7 @@
 /* Stacking: what sits above what. Dialogs cover everything on the page, pinned list controls included. */
 :root {
   --layer-sticky: 2; /* the pinned tools at the top of the list */
+  --layer-menu: 5; /* dropdown menus, such as the Sync now options */
   --layer-dialog: 10;
   --layer-lightbox: 20;
 }
@@ -307,6 +310,83 @@ button.secondary {
 
 .sync-note--warn {
   color: var(--bad);
+}
+
+/* The doc count, when every doc was last in sync, and any problem, side by side. */
+.sync-notes {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.sync-notes__item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.sync-notes__sep {
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+/* --- split button and its menu ----------------------------------------------- */
+
+.split-button {
+  position: relative;
+  display: inline-flex;
+  align-items: stretch;
+}
+
+.split-button > button:first-child {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+.split-button > .icon-button {
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+  border-left: none;
+  padding: 6px 6px;
+}
+
+.menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: var(--layer-menu);
+  min-width: 18rem;
+  padding: 4px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 6px 20px var(--menu-shadow);
+}
+
+button.menu__item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  padding: 8px 10px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+}
+
+button.menu__item:hover:not(:disabled),
+button.menu__item:focus-visible {
+  background: var(--menu-hover);
+}
+
+.menu__hint {
+  font-size: 0.8rem;
+  color: var(--muted);
 }
 
 .tab {
@@ -1220,6 +1300,18 @@ button.action:hover:not(:disabled) {
   border-top-left-radius: 0;
   border-bottom-left-radius: 0;
   border-left: none;
+}
+
+/* A short number input with words on either side, e.g. "Every [5] minutes". */
+.inline-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.inline-field input {
+  flex: none;
+  width: 5.5rem;
 }
 
 /* --- campaign overview ------------------------------------------------------- */

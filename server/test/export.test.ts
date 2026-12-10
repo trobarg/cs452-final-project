@@ -120,6 +120,10 @@ describe("FoundryExportService", () => {
     const renamed = await app.inject({ method: "PATCH", url: `/api/campaigns/${campaignId}`, payload: { name: "Myridia II", exportFolder: foundry } });
     assert.equal(renamed.statusCode, 200);
     assert.deepEqual([renamed.json().name, renamed.json().export_folder], ["Myridia II", foundry]);
+    const frequency = await app.inject({ method: "PATCH", url: `/api/campaigns/${campaignId}`, payload: { autoSyncMinutes: 15 } });
+    assert.equal(frequency.json().auto_sync_minutes, 15);
+    const tooOften = await app.inject({ method: "PATCH", url: `/api/campaigns/${campaignId}`, payload: { autoSyncMinutes: 0 } });
+    assert.equal(tooOften.statusCode, 400);
     const clash = await app.inject({ method: "PATCH", url: `/api/campaigns/${campaignId}`, payload: { name: "other" } });
     assert.deepEqual([clash.statusCode, clash.json().error], [409, 'A campaign named "other" already exists.']);
 

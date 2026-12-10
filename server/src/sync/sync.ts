@@ -58,6 +58,9 @@ export interface RemoveResult {
 
 const now = () => new Date().toISOString();
 
+/** SQL for a doc's new state after a sync: a paused doc synced by hand stays paused. */
+const KEEP_PAUSED_ELSE = (state: "active" | "unavailable") => `CASE state WHEN 'paused' THEN 'paused' ELSE '${state}' END`;
+
 /**
  * Keeps a campaign's chunks in step with its Google Docs (SPEC.md section 6).
  *
@@ -144,29 +147,40 @@ export class SyncService {
     return { document: this.getDocument(documentId), sync };
   }
 
-  /** Syncs every active or unavailable doc in a campaign, one at a time. */
-  async syncCampaign(campaignId: number): Promise<SyncResult[]> {
+  /**
+   * Syncs every active or unavailable doc in a campaign, one at a time. With
+   * `includePaused`, paused docs are synced too (a manual catch-up) and stay paused.
+   */
+  async syncCampaign(campaignId: number, options: { includePaused?: boolean } = {}): Promise<SyncResult[]> {
     this.requireCampaign(campaignId);
+    const states = options.includePaused ? ["active", "unavailable", "paused"] : ["active", "unavailable"];
     const ids = this.db
-      .prepare("SELECT id FROM document WHERE campaign_id = ? AND state IN ('active', 'unavailable') ORDER BY id")
+      .prepare(
+        `SELECT id FROM document WHERE campaign_id = ? AND state IN (${states.map(() => "?").join(", ")}) ORDER BY id`,
+      )
       .pluck()
-      .all(campaignId) as number[];
+      .all(campaignId, ...states) as number[];
     const results: SyncResult[] = [];
     for (const id of ids) {
       if (this.running.has(id)) continue;
-      results.push(await this.syncDocument(id));
+      results.push(await this.syncDocument(id, { includePaused: options.includePaused }));
     }
     return results;
   }
 
   /**
    * Syncs one doc: a cheap Drive check for changes, then (if changed) a fetch,
-   * chunk and diff, applied in one short transaction.
+   * chunk and diff, applied in one short transaction. A paused doc is only
+   * synced with `includePaused`, and stays paused afterward.
    */
-  async syncDocument(documentId: number, options: { force?: boolean } = {}): Promise<SyncResult> {
+  async syncDocument(documentId: number, options: { force?: boolean; includePaused?: boolean } = {}): Promise<SyncResult> {
     const doc = this.getDocument(documentId);
-    if (doc.state === "paused" || doc.state === "removed") {
-      throw conflict(`"${doc.title ?? "This doc"}" is ${doc.state}, so it isn't synced.`);
+    if ((doc.state === "paused" && !options.includePaused) || doc.state === "removed") {
+      throw conflict(
+        doc.state === "paused"
+          ? `"${doc.title ?? "This doc"}" is cold (auto-sync paused), so it's only synced with the cold docs included.`
+          : `"${doc.title ?? "This doc"}" was removed, so it isn't synced.`,
+      );
     }
     if (this.running.has(documentId)) throw conflict(`"${doc.title ?? "This doc"}" is already syncing.`);
     this.running.add(documentId);
@@ -217,7 +231,7 @@ export class SyncService {
         this.db.transaction(() => {
           this.db
             // Finding no changes still means the app is in sync with the doc.
-            .prepare("UPDATE document SET state = 'active', title = ?, last_synced_at = ?, last_error = NULL WHERE id = ?")
+            .prepare(`UPDATE document SET state = ${KEEP_PAUSED_ELSE("active")}, title = ?, last_synced_at = ?, last_error = NULL WHERE id = ?`)
             .run(meta.name, now(), documentId);
           this.finishRun(syncRunId, "skipped", meta.version, result);
         })();
@@ -257,7 +271,7 @@ export class SyncService {
         this.db
           .prepare(
             `UPDATE document
-                SET state = 'active', title = ?, last_version = ?, last_modified_time = ?,
+                SET state = ${KEEP_PAUSED_ELSE("active")}, title = ?, last_version = ?, last_modified_time = ?,
                     last_synced_at = ?, last_error = NULL
               WHERE id = ?`,
           )
@@ -275,7 +289,9 @@ export class SyncService {
       result.error = message;
       this.db.transaction(() => {
         if (err instanceof DocUnavailableError) {
-          this.db.prepare("UPDATE document SET state = 'unavailable', last_error = ? WHERE id = ?").run(message, documentId);
+          this.db
+            .prepare(`UPDATE document SET state = ${KEEP_PAUSED_ELSE("unavailable")}, last_error = ? WHERE id = ?`)
+            .run(message, documentId);
         } else {
           this.db.prepare("UPDATE document SET last_error = ? WHERE id = ?").run(message, documentId);
         }
@@ -288,7 +304,9 @@ export class SyncService {
 
   pause(documentId: number): DocumentRow {
     const doc = this.getDocument(documentId);
-    if (doc.state !== "active" && doc.state !== "unavailable") throw conflict(`Can't pause a ${doc.state} doc.`);
+    if (doc.state !== "active" && doc.state !== "unavailable") {
+      throw conflict(doc.state === "paused" ? "Auto-sync is already paused for that doc." : `Can't pause a ${doc.state} doc.`);
+    }
     if (this.running.has(documentId)) throw conflict("Wait for the current sync to finish.");
     this.db.prepare("UPDATE document SET state = 'paused' WHERE id = ?").run(documentId);
     return this.getDocument(documentId);
@@ -297,7 +315,7 @@ export class SyncService {
   /** Starts tracking a paused doc again, and syncs it right away to catch up on edits made meanwhile. */
   async resume(documentId: number): Promise<{ document: DocumentRow; sync: SyncResult }> {
     const doc = this.getDocument(documentId);
-    if (doc.state !== "paused") throw conflict(`Only paused docs can be resumed; this one is ${doc.state}.`);
+    if (doc.state !== "paused") throw conflict(`Only cold docs can have auto-sync resumed; this one is ${doc.state}.`);
     this.db.prepare("UPDATE document SET state = 'active' WHERE id = ?").run(documentId);
     const sync = await this.syncDocument(documentId);
     return { document: this.getDocument(documentId), sync };
