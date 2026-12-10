@@ -2,6 +2,17 @@ import type { DB } from "../db.ts";
 import { badRequest, conflict, notFound } from "../errors.ts";
 import { normalizeName } from "../extract/names.ts";
 import { CATEGORIES, type Category } from "../extract/schema.ts";
+import { asPlainText, parseCsv, toCsv } from "./csv.ts";
+
+/** What a description import did (or, as a preview, would do). */
+export interface ImportReport {
+  updated: { id: number; name: string; before: string; after: string }[];
+  unchanged: number;
+  skipped: { id: number; name: string; reason: string }[];
+  problems: { line: number; reason: string }[];
+  /** False when the file had no last_edited column, so edits made since the export couldn't be detected. */
+  checkedForEdits: boolean;
+}
 
 export type EntityStatus = "new" | "active" | "dismissed";
 export type EntityView = "default" | "orphaned" | "dismissed" | "all";
@@ -144,6 +155,18 @@ const VIEW_CONDITIONS: Record<EntityView, string> = {
 const LIST_COLUMNS = `id, category, name, status, origin, group_id, group_source, possible_duplicate_of,
   (description <> '') AS has_description, live_mention_count, is_orphaned, first_appearance, image_count, created_at,
   (SELECT group_concat(a.alias, ' | ') FROM entity_alias a WHERE a.entity_id = entity_summary.id) AS alias_text`;
+
+/**
+ * Reads the last_edited column back: "as of <ISO time>" as exported, a bare
+ * ISO time, or whatever date format a spreadsheet converted it to. Returns
+ * milliseconds, or null when it can't be read (then the row isn't checked).
+ */
+export function parseEditedAt(value: string): number | null {
+  const text = value.trim().replace(/^as of\s+/i, "");
+  if (!text) return null;
+  const ms = Date.parse(text);
+  return Number.isNaN(ms) ? null : ms;
+}
 
 /** A short excerpt of `text` around the first place `needle` appears (case and apostrophe style ignored). */
 export function snippetAround(text: string, needle: string, before = 40, after = 70): string {
@@ -892,6 +915,129 @@ export class EntityService {
       | undefined;
     if (!row) throw notFound("That entry doesn't exist.");
     return row;
+  }
+
+  // --- descriptions in bulk (CSV) ----------------------------------------------------
+
+  /**
+   * A CSV of a tab's entries (for the given view and search) for writing
+   * descriptions in a spreadsheet. Only `description` is read back on import;
+   * `last_edited` lets the import notice entries edited in the app since.
+   */
+  exportDescriptions(campaignId: number, category: Category, view: EntityView, query = ""): { filename: string; csv: string } {
+    const campaign = this.db.prepare("SELECT name FROM campaign WHERE id = ?").get(campaignId) as { name: string } | undefined;
+    if (!campaign) throw notFound("That campaign doesn't exist.");
+    const { entities, groups } = this.list(campaignId, category, view, query);
+    const groupLabel = new Map(groups.map((g) => [g.id, g.label]));
+    const detail = this.db.prepare("SELECT description, updated_at FROM entity WHERE id = ?");
+    const notes = this.db
+      .prepare(
+        `SELECT m.appearance_notes FROM mention m JOIN chunk c ON c.id = m.chunk_id
+          WHERE m.entity_id = ? AND c.removed_sync_id IS NULL AND m.appearance_notes <> ''
+          ORDER BY c.document_id, c.position`,
+      )
+      .pluck();
+
+    const rows = [["id", "category", "name", "group", "other_names", "doc_notes", "description", "last_edited"]];
+    const sorted = [...entities].sort(
+      (a, b) =>
+        (groupLabel.get(a.group_id ?? -1) ?? a.name).localeCompare(groupLabel.get(b.group_id ?? -1) ?? b.name) ||
+        a.name.localeCompare(b.name),
+    );
+    for (const e of sorted) {
+      const { description, updated_at } = detail.get(e.id) as { description: string; updated_at: string };
+      const otherNames = (e.alias_text ?? "").split(" | ").filter((a) => a && a !== e.name);
+      rows.push([
+        String(e.id),
+        e.category,
+        asPlainText(e.name),
+        asPlainText(e.group_id !== null ? (groupLabel.get(e.group_id) ?? "") : ""),
+        asPlainText(otherNames.join("; ")),
+        asPlainText([...new Set(notes.all(e.id) as string[])].join("; ")),
+        description,
+        // Written as text so spreadsheets don't turn it into a date and change its format.
+        `as of ${updated_at}`,
+      ]);
+    }
+    const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "campaign";
+    return { filename: `${slug(campaign.name)}-${category}-descriptions.csv`, csv: toCsv(rows) };
+  }
+
+  /**
+   * Reads descriptions back from a CSV made by exportDescriptions (columns can
+   * be reordered, and extra columns are ignored). Only descriptions change,
+   * matched by id. A row is skipped if its entry was edited in the app after
+   * the export (its updated_at is newer than the file's last_edited), so neither copy
+   * silently overwrites the other. With `apply: false` nothing is saved and the
+   * report previews what would happen.
+   */
+  importDescriptions(campaignId: number, csvText: string, options: { apply: boolean }): ImportReport {
+    this.requireCampaign(campaignId);
+    let rows: string[][];
+    try {
+      rows = parseCsv(csvText);
+    } catch (err) {
+      throw badRequest((err as Error).message);
+    }
+    if (rows.length === 0) throw badRequest("The file is empty.");
+
+    const header = rows[0]!.map((h) => h.trim().toLowerCase());
+    const col = (name: string) => header.indexOf(name);
+    const [idCol, descriptionCol] = [col("id"), col("description")];
+    const updatedCol = col("last_edited") >= 0 ? col("last_edited") : col("updated_at");
+    if (idCol < 0 || descriptionCol < 0) {
+      throw badRequest('The file needs an "id" column and a "description" column, like the ones the export makes.');
+    }
+
+    const report: ImportReport = { updated: [], unchanged: 0, skipped: [], problems: [], checkedForEdits: updatedCol >= 0 };
+    const find = this.db.prepare("SELECT id, name, description, status, updated_at FROM entity WHERE id = ? AND campaign_id = ?");
+    const seen = new Set<number>();
+    const changes: { id: number; description: string }[] = [];
+
+    rows.slice(1).forEach((row, index) => {
+      const line = index + 2; // 1-based, after the header
+      const rawId = (row[idCol] ?? "").trim();
+      const id = /^\d+$/.test(rawId) ? Number(rawId) : NaN;
+      if (!Number.isInteger(id)) {
+        report.problems.push({ line, reason: `"${rawId}" isn't an entry id.` });
+        return;
+      }
+      if (seen.has(id)) {
+        report.problems.push({ line, reason: `Entry ${id} appears more than once; only its first row was used.` });
+        return;
+      }
+      seen.add(id);
+      const entity = find.get(id, campaignId) as
+        | { id: number; name: string; description: string; status: string; updated_at: string }
+        | undefined;
+      if (!entity) {
+        report.problems.push({ line, reason: `There's no entry ${id} in this campaign (it may have been merged or deleted).` });
+        return;
+      }
+      const description = (row[descriptionCol] ?? "").trim();
+      if (description === entity.description) {
+        report.unchanged++;
+        return;
+      }
+      const exportedAt = updatedCol >= 0 ? parseEditedAt(row[updatedCol] ?? "") : null;
+      if (exportedAt !== null && Date.parse(entity.updated_at) > exportedAt) {
+        report.skipped.push({ id, name: entity.name, reason: "Edited in the app after this file was exported." });
+        return;
+      }
+      report.updated.push({ id, name: entity.name, before: entity.description, after: description });
+      changes.push({ id, description });
+    });
+
+    if (options.apply && changes.length > 0) {
+      // All or nothing: one transaction for the whole file.
+      this.db.transaction(() => {
+        const save = this.db.prepare(
+          "UPDATE entity SET description = ?, status = CASE status WHEN 'new' THEN 'active' ELSE status END WHERE id = ?",
+        );
+        for (const change of changes) save.run(change.description, change.id);
+      })();
+    }
+    return report;
   }
 
   /**

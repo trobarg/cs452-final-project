@@ -76,6 +76,14 @@ export interface ExportResult {
   failed: { imageId: number; error: string }[];
 }
 
+export interface ImportReport {
+  updated: { id: number; name: string; before: string; after: string }[];
+  unchanged: number;
+  skipped: { id: number; name: string; reason: string }[];
+  problems: { line: number; reason: string }[];
+  checkedForEdits: boolean;
+}
+
 export interface EntityRef {
   id: number;
   name: string;
@@ -312,6 +320,13 @@ export const api = {
   exportCampaign: (campaignId: number) => post<ExportResult>(`/api/campaigns/${campaignId}/export`),
   exportEntity: (entityId: number) => post<ExportResult>(`/api/entities/${entityId}/export`),
   overview: (campaignId: number) => request<CampaignOverview>(`/api/campaigns/${campaignId}/overview`),
+
+  /** A link that downloads the tab's descriptions as CSV (same view and search as the list). */
+  descriptionsCsvUrl: (campaignId: number, category: Category, view: EntityView, query: string) =>
+    `/api/campaigns/${campaignId}/descriptions.csv?category=${category}&view=${view}&q=${encodeURIComponent(query)}`,
+  /** Without `apply`, only previews what the file would change. */
+  importDescriptions: (campaignId: number, csv: string, apply: boolean) =>
+    post<ImportReport>(`/api/campaigns/${campaignId}/descriptions/import${apply ? "?apply=true" : ""}`, { csv }),
 
   listDocuments: (campaignId: number) => request<DocumentSummary[]>(`/api/campaigns/${campaignId}/documents`),
   addDocument: (campaignId: number, url: string) =>

@@ -16,6 +16,53 @@ export function registerEntityRoutes(app: FastifyInstance, entities: EntityServi
     async (request) => entities.overview(request.params.campaignId),
   );
 
+  // A tab's descriptions as a CSV download, for the same view and search as the list.
+  app.get<{ Params: { campaignId: number }; Querystring: { category: Category; view?: EntityView; q?: string } }>(
+    "/api/campaigns/:campaignId/descriptions.csv",
+    {
+      schema: {
+        params: idParam("campaignId"),
+        querystring: {
+          type: "object",
+          required: ["category"],
+          properties: {
+            category: { type: "string", enum: [...CATEGORIES] },
+            view: { type: "string", enum: [...ENTITY_VIEWS] },
+            q: { type: "string", maxLength: 200 },
+          },
+        },
+      },
+    },
+    async (request, reply) => {
+      const { category, view, q } = request.query;
+      const { filename, csv } = entities.exportDescriptions(request.params.campaignId, category, view ?? "default", q);
+      return reply
+        .type("text/csv; charset=utf-8")
+        .header("Content-Disposition", `attachment; filename="${filename}"`)
+        .send(csv);
+    },
+  );
+
+  // Reads descriptions back. Without apply=true it only previews what would change.
+  app.post<{ Params: { campaignId: number }; Querystring: { apply?: boolean }; Body: { csv: string } }>(
+    "/api/campaigns/:campaignId/descriptions/import",
+    {
+      bodyLimit: 5 * 1024 * 1024,
+      schema: {
+        params: idParam("campaignId"),
+        querystring: { type: "object", properties: { apply: { type: "boolean" } } },
+        body: {
+          type: "object",
+          required: ["csv"],
+          additionalProperties: false,
+          properties: { csv: { type: "string", maxLength: 5 * 1024 * 1024 } },
+        },
+      },
+    },
+    async (request) =>
+      entities.importDescriptions(request.params.campaignId, request.body.csv, { apply: request.query.apply === true }),
+  );
+
   // `q` is optional search text; with it, each category also reports how many entries match.
   app.get<{ Params: { campaignId: number }; Querystring: { q?: string } }>(
     "/api/campaigns/:campaignId/tab-counts",
