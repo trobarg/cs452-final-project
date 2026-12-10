@@ -239,6 +239,28 @@ export function registerEntityRoutes(app: FastifyInstance, entities: EntityServi
     async (request) => entities.ungroup(request.params.entityId),
   );
 
+  // Accepting a suggestion from sync: the entry stays in its group, the group stays, the link stays.
+  app.post<{ Params: { entityId: number } }>(
+    "/api/entities/:entityId/keep-group",
+    { schema: { params: idParam("entityId") } },
+    async (request) => entities.keepGroupMembership(request.params.entityId),
+  );
+
+  app.post<{ Params: { groupId: number } }>(
+    "/api/groups/:groupId/keep",
+    { schema: { params: idParam("groupId") } },
+    async (request) => entities.keepGroup(request.params.groupId),
+  );
+
+  app.post<{ Params: { linkId: number } }>(
+    "/api/links/:linkId/keep",
+    { schema: { params: idParam("linkId") } },
+    async (request, reply) => {
+      entities.keepLink(request.params.linkId);
+      return reply.code(204).send();
+    },
+  );
+
   app.patch<{ Params: { groupId: number }; Body: { label?: string; category?: Category } }>(
     "/api/groups/:groupId",
     {

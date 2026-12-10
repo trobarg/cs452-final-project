@@ -335,6 +335,51 @@ describe("EntityService", () => {
     assert.equal(db.prepare("SELECT COUNT(*) FROM entity_group WHERE id = ?").pluck().get(renamed.groupId), 1);
   });
 
+  test("keeping sync's suggestions makes them mine: groups, memberships and links", async () => {
+    const suggestedGroup = (label: string) => {
+      const a = entity("scene", `${label} A`, { mentionIn: 0 });
+      const b = entity("scene", `${label} B`, { mentionIn: 1 });
+      const groupId = insertId("INSERT INTO entity_group (campaign_id, label, category, origin) VALUES (?, ?, 'scene', 'suggested')", campaignId, label);
+      for (const id of [a, b]) db.prepare("UPDATE entity SET group_id = ?, group_source = 'suggested' WHERE id = ?").run(groupId, id);
+      return { a, b, groupId };
+    };
+
+    // Keeping a whole group keeps every version sync put in it, and it no longer dissolves on its own.
+    const whole = suggestedGroup("Whole");
+    const kept = service.keepGroup(whole.groupId);
+    assert.equal(kept.origin, "manual");
+    assert.deepEqual(kept.members.map((m) => m.group_source), ["manual", "manual"]);
+    service.ungroup(whole.a);
+    assert.equal(db.prepare("SELECT COUNT(*) FROM entity_group WHERE id = ?").pluck().get(whole.groupId), 1);
+
+    // Keeping one membership keeps the group too; the other version is still just a suggestion.
+    const one = suggestedGroup("One");
+    const detail = service.keepGroupMembership(one.a);
+    assert.equal(detail.group_source, "manual");
+    assert.equal(detail.group?.origin, "manual");
+    assert.equal(service.get(one.b).group_source, "suggested");
+    assert.throws(() => service.keepGroupMembership(entity("scene", "Loose")), /isn't in a group/);
+
+    const map = entity("battlemap", "Deck", { mentionIn: 0 });
+    const linkId = insertId(
+      "INSERT INTO scene_battlemap_link (campaign_id, scene_entity_id, battlemap_entity_id, origin) VALUES (?, ?, ?, 'suggested')",
+      campaignId, one.b, map,
+    );
+    service.keepLink(linkId);
+    assert.equal(db.prepare("SELECT origin FROM scene_battlemap_link WHERE id = ?").pluck().get(linkId), "manual");
+    assert.throws(() => service.keepLink(9999), /doesn't exist/);
+
+    const app = buildApp(db, { logger: false });
+    try {
+      const other = suggestedGroup("Api");
+      assert.equal((await app.inject({ method: "POST", url: `/api/groups/${other.groupId}/keep` })).json().origin, "manual");
+      assert.equal((await app.inject({ method: "POST", url: `/api/entities/${other.a}/keep-group` })).json().group_source, "manual");
+      assert.equal((await app.inject({ method: "POST", url: `/api/links/${linkId}/keep` })).statusCode, 204);
+    } finally {
+      await app.close();
+    }
+  });
+
   test("groups can be created empty, filled, viewed and deleted; deleting only disassociates the members", () => {
     const empty = service.createGroup(campaignId, { label: "Ravenscrest seasons", category: "scene" });
     assert.deepEqual([empty.members, empty.origin], [[], "manual"]);

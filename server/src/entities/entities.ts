@@ -755,6 +755,37 @@ export class EntityService {
     })();
   }
 
+  // --- accepting what sync suggested ------------------------------------------------
+  // Keeping a suggestion turns it into my own decision ('manual'): the badge goes away,
+  // sync never changes it, and a kept group no longer dissolves on its own.
+
+  /** Keeps a group sync made, along with every version sync put in it. */
+  keepGroup(groupId: number): GroupDetail {
+    this.getGroup(groupId);
+    this.db.transaction(() => {
+      this.db.prepare("UPDATE entity_group SET origin = 'manual' WHERE id = ?").run(groupId);
+      this.db.prepare("UPDATE entity SET group_source = 'manual' WHERE group_id = ? AND group_source = 'suggested'").run(groupId);
+    })();
+    return this.getGroup(groupId);
+  }
+
+  /** Keeps one entry in the group sync put it in. The group itself is kept too. */
+  keepGroupMembership(entityId: number): EntityDetail {
+    const entity = this.requireEntity(entityId);
+    if (entity.group_id === null) throw conflict("This entry isn't in a group.");
+    this.db.transaction(() => {
+      this.db.prepare("UPDATE entity SET group_source = 'manual' WHERE id = ?").run(entityId);
+      this.db.prepare("UPDATE entity_group SET origin = 'manual' WHERE id = ?").run(entity.group_id);
+    })();
+    return this.get(entityId);
+  }
+
+  /** Keeps a scene-battlemap link sync made. */
+  keepLink(linkId: number): void {
+    const result = this.db.prepare("UPDATE scene_battlemap_link SET origin = 'manual' WHERE id = ?").run(linkId);
+    if (result.changes === 0) throw notFound("That link doesn't exist.");
+  }
+
   /** A group needs at least two versions; with fewer it's removed and its last member ungrouped. */
   private dissolveIfTooSmall(groupId: number): void {
     const members = this.db.prepare("SELECT COUNT(*) FROM entity WHERE group_id = ?").pluck().get(groupId) as number;

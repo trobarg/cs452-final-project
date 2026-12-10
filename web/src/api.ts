@@ -287,6 +287,10 @@ export const api = {
   link: (input: { sceneId: number; battlemapId: number; sceneWholeGroup?: boolean; battlemapWholeGroup?: boolean }) =>
     post<{ id: number }>("/api/links", input),
   unlink: (linkId: number) => request<null>(`/api/links/${linkId}`, { method: "DELETE" }),
+  // Accepting sync's suggestions, which makes them as good as made by hand.
+  keepGroupMembership: (entityId: number) => post<EntityDetail>(`/api/entities/${entityId}/keep-group`),
+  keepGroup: (groupId: number) => post<GroupDetail>(`/api/groups/${groupId}/keep`),
+  keepLink: (linkId: number) => post<null>(`/api/links/${linkId}/keep`),
 
   getGroup: (groupId: number) => request<GroupDetail>(`/api/groups/${groupId}`),
   createGroup: (campaignId: number, label: string, category: Category) =>
