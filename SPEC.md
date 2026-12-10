@@ -347,6 +347,8 @@ erDiagram
 └──────────────────────────────┴────────────────────────────────────────┘
 ```
 
+Until an entry or group is opened, the detail pane shows the **campaign overview**: progress per tab, what needs attention (each possible duplicate can be merged or marked different right there, as on the entry's own page), recent finds, and the docs. Its Docs section sums them up (hot and cold counts, when all docs and when the hot docs were last in sync, total paragraphs and paragraphs waiting for extraction), then lists each doc with a link to it in Google Docs, its hot/cold state, paragraphs, entries it mentions and how many are unique to it, when it was last in sync, last sent updates and was last edited in Google, what its latest sync did, when it was added, and its last error.
+
 The list supports multi-select for merge and group. **Docs ⚙** opens the current campaign's doc list, with each doc's state, when it was last in sync (`last_synced_at`), when it last sent updates (derived from `SYNC_RUN`), and its last error, plus buttons to add docs, pause or resume their auto-sync, and remove them. **+ Add** adds an entity by hand.
 
 ## 12. Build plan

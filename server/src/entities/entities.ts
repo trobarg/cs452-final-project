@@ -102,8 +102,40 @@ export interface CampaignOverview {
     /** Entries with a saved description (or doc notes) and no images: ready for a batch search. */
     readyForImages: EntityRef[];
   };
-  docs: { id: number; title: string | null; state: string; last_synced_at: string | null; last_error: string | null; pending: number }[];
+  docs: OverviewDoc[];
   recent: (EntityRef & { created_at: string })[];
+}
+
+/** Everything the overview shows about one doc in the campaign. */
+export interface OverviewDoc {
+  id: number;
+  google_file_id: string;
+  title: string | null;
+  state: "active" | "paused" | "unavailable";
+  /** When the doc was added to the campaign. */
+  created_at: string;
+  /** The last time the app was in sync with the doc. */
+  last_synced_at: string | null;
+  /** The last time a sync brought in updates. */
+  last_updated_at: string | null;
+  /** Google's last-modified time for the doc, as of the last time its content was read. */
+  last_modified_time: string | null;
+  last_error: string | null;
+  /** Paragraphs currently in the doc. */
+  paragraphs: number;
+  /** Paragraphs not yet read by extraction. */
+  pending: number;
+  /** Entries (not dismissed) the doc currently mentions, and how many of those no other doc mentions. */
+  entries: number;
+  entries_only_here: number;
+  /** How the doc's latest finished sync went. */
+  last_sync: {
+    status: "succeeded" | "skipped" | "failed";
+    finished_at: string;
+    chunks_added: number;
+    chunks_removed: number;
+    entities_created: number;
+  } | null;
 }
 
 export interface EntityList {
@@ -1130,13 +1162,32 @@ export class EntityService {
       )
       .all(campaignId) as EntityRef[];
 
-    const docs = this.db
+    const docRows = this.db
       .prepare(
-        `SELECT d.id, d.title, d.state, d.last_synced_at, d.last_error,
-                (SELECT COUNT(*) FROM chunk c WHERE c.document_id = d.id AND c.removed_sync_id IS NULL AND c.extracted_at IS NULL) AS pending
+        `SELECT d.id, d.google_file_id, d.title, d.state, d.created_at, d.last_synced_at, d.last_modified_time, d.last_error,
+                (SELECT COUNT(*) FROM chunk c WHERE c.document_id = d.id AND c.removed_sync_id IS NULL) AS paragraphs,
+                (SELECT COUNT(*) FROM chunk c
+                  WHERE c.document_id = d.id AND c.removed_sync_id IS NULL AND c.extracted_at IS NULL) AS pending,
+                (SELECT MAX(r.finished_at) FROM sync_run r
+                  WHERE r.document_id = d.id AND r.status = 'succeeded'
+                    AND r.chunks_added + r.chunks_removed > 0) AS last_updated_at,
+                (SELECT COUNT(DISTINCT m.entity_id)
+                   FROM mention m JOIN chunk c ON c.id = m.chunk_id JOIN entity e ON e.id = m.entity_id
+                  WHERE c.document_id = d.id AND c.removed_sync_id IS NULL AND e.status <> 'dismissed') AS entries,
+                (SELECT COUNT(DISTINCT m.entity_id)
+                   FROM mention m JOIN chunk c ON c.id = m.chunk_id JOIN entity e ON e.id = m.entity_id
+                  WHERE c.document_id = d.id AND c.removed_sync_id IS NULL AND e.status <> 'dismissed'
+                    AND NOT EXISTS (SELECT 1 FROM mention m2 JOIN chunk c2 ON c2.id = m2.chunk_id
+                                     WHERE m2.entity_id = m.entity_id AND c2.removed_sync_id IS NULL
+                                       AND c2.document_id <> d.id)) AS entries_only_here
            FROM document d WHERE d.campaign_id = ? AND d.state <> 'removed' ORDER BY d.id`,
       )
-      .all(campaignId) as CampaignOverview["docs"];
+      .all(campaignId) as Omit<OverviewDoc, "last_sync">[];
+    const lastSync = this.db.prepare(
+      `SELECT status, finished_at, chunks_added, chunks_removed, entities_created FROM sync_run
+        WHERE document_id = ? AND finished_at IS NOT NULL ORDER BY finished_at DESC, id DESC LIMIT 1`,
+    );
+    const docs: OverviewDoc[] = docRows.map((d) => ({ ...d, last_sync: (lastSync.get(d.id) as OverviewDoc["last_sync"]) ?? null }));
 
     const recent = this.db
       .prepare(

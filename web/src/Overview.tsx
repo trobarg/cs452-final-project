@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
-import { api, type BatchStatus, type CampaignOverview, type Category, type EntityRef } from "./api.ts";
+import { api, type BatchStatus, type CampaignOverview, type Category, type EntityRef, type OverviewDoc } from "./api.ts";
+import { HOT_COLD_HELP, docStatus, plural, shortWhen } from "./docStatus.ts";
+import { CheckIcon, XIcon } from "./icons.tsx";
 
 const CATEGORY_LABELS: Record<Category, string> = {
   portrait: "Portraits",
@@ -19,6 +21,74 @@ const CATEGORY_SINGULAR: Record<Category, string> = {
 
 function when(iso: string | null): string {
   return iso ? new Date(iso).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "never";
+}
+
+/** What a doc's latest sync did, in a few words. */
+function lastSyncText(sync: NonNullable<OverviewDoc["last_sync"]>): string {
+  const at = when(sync.finished_at);
+  if (sync.status === "failed") return `Last sync failed (${at})`;
+  if (sync.status === "skipped" || sync.chunks_added + sync.chunks_removed === 0) return `Last sync found no edits (${at})`;
+  return (
+    `Last sync (${at}): ${plural(sync.chunks_added, "paragraph")} added, ${sync.chunks_removed} removed` +
+    (sync.entities_created ? `, ${sync.entities_created} new ${sync.entities_created === 1 ? "entry" : "entries"}` : "")
+  );
+}
+
+/** The docs as a whole: hot and cold counts, and when each set was last all in sync. */
+function docSummary(docs: OverviewDoc[]): string {
+  const status = docStatus(docs);
+  const parts = [status.countText];
+  parts.push(status.allSynced ? `all docs in sync as of ${shortWhen(status.allSynced)}` : "not every doc synced yet");
+  if (status.hot > 0 && status.cold > 0) {
+    parts.push(status.hotSynced ? `hot docs in sync as of ${shortWhen(status.hotSynced)}` : "hot docs not all synced yet");
+  }
+  const paragraphs = docs.reduce((n, d) => n + d.paragraphs, 0);
+  const pending = docs.reduce((n, d) => n + d.pending, 0);
+  parts.push(plural(paragraphs, "paragraph") + " in all" + (pending ? `, ${pending} waiting to be read` : ""));
+  return parts.join(" · ");
+}
+
+/** One doc on the overview, with everything known about it. */
+function DocCard(props: { doc: OverviewDoc }) {
+  const d = props.doc;
+  const label = d.state === "paused" ? "Cold" : d.state === "unavailable" ? "Unavailable" : "Hot";
+  return (
+    <li className="overview-doc">
+      <div className="overview-doc__head">
+        <a
+          className="text-link"
+          href={`https://docs.google.com/document/d/${d.google_file_id}/edit`}
+          target="_blank"
+          rel="noreferrer"
+          title="Open in Google Docs"
+        >
+          {d.title ?? "Untitled doc"} ↗
+        </a>
+        <span
+          className={`badge${d.state === "unavailable" ? " badge--warn" : d.state === "active" ? " badge--ok" : ""}`}
+          title={d.state === "unavailable" ? "Hot, but the app can't read it right now." : HOT_COLD_HELP}
+        >
+          {label}
+        </span>
+        <span className="overview-doc__added">added {when(d.created_at)}</span>
+      </div>
+      <div className="overview-doc__line">
+        {plural(d.paragraphs, "paragraph")} · {d.entries === 1 ? "1 entry" : `${d.entries} entries`} mentioned
+        {d.entries > 0 && ` (${d.entries_only_here} unique to this doc)`}
+        {d.pending > 0 && ` · ${d.pending} waiting to be read`}
+      </div>
+      <div className="overview-doc__line">
+        In sync as of {when(d.last_synced_at)} · last update received {when(d.last_updated_at)} ·{" "}
+        <span title="Google's last-modified time, as of the last time the app read the doc's content">
+          last edited {when(d.last_modified_time)}
+        </span>
+      </div>
+      <div className="overview-doc__line">
+        {d.last_sync ? lastSyncText(d.last_sync) : "Never synced"}
+      </div>
+      {d.last_error && <div className="doc__error">{d.last_error}</div>}
+    </li>
+  );
 }
 
 /** An entry's name as a plain accent-colored link. */
@@ -67,6 +137,8 @@ export function Overview(props: {
   const [data, setData] = useState<CampaignOverview | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [batch, setBatch] = useState<BatchStatus | null>(null);
+  // A possible duplicate being merged or cleared, so its buttons can't be pressed twice.
+  const [deciding, setDeciding] = useState<number | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -104,6 +176,20 @@ export function Overview(props: {
     { total: 0, described: 0, withImages: 0 },
   );
   const { unreviewed, duplicates, orphaned, readyForImages: ready } = data.attention;
+
+  /** Settles a possible duplicate: merge it into the entry it matches, or mark the two as different. */
+  async function decide(entityId: number, action: () => Promise<unknown>) {
+    setDeciding(entityId);
+    setError(null);
+    try {
+      await action();
+      props.onChanged();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setDeciding(null);
+    }
+  }
 
   async function searchReady() {
     const n = ready.length;
@@ -199,6 +285,22 @@ export function Overview(props: {
                   <EntryLink entry={d} onOpen={open} />
                   <span className="row-list__meta">might be</span>
                   <EntryLink entry={d.other} onOpen={open} />
+                  <button
+                    className="link-button icon-link"
+                    disabled={deciding !== null}
+                    title={`Yes, the same: merge ${d.name} into ${d.other.name}`}
+                    onClick={() => decide(d.id, () => api.mergeEntity(d.id, d.other.id))}
+                  >
+                    <CheckIcon /> Same, merge
+                  </button>
+                  <button
+                    className="link-button icon-link"
+                    disabled={deciding !== null}
+                    title="No, they're different: stop flagging this pair"
+                    onClick={() => decide(d.id, () => api.notDuplicate(d.id))}
+                  >
+                    <XIcon /> Different
+                  </button>
                 </span>
                 <span className="row-list__meta">{CATEGORY_SINGULAR[d.category]}</span>
               </li>
@@ -241,7 +343,14 @@ export function Overview(props: {
         </div>
       )}
 
-      <h3>Docs</h3>
+      <div className="attention-section__header">
+        <h3>Docs</h3>
+        {data.docs.length > 0 && (
+          <button className="secondary" onClick={props.onOpenDocs}>
+            Manage docs
+          </button>
+        )}
+      </div>
       {data.docs.length === 0 ? (
         <p className="empty">
           No docs yet.{" "}
@@ -251,21 +360,16 @@ export function Overview(props: {
           to get started.
         </p>
       ) : (
-        <ul className="row-list">
-          {data.docs.map((d) => (
-            <li key={d.id}>
-              <span className="row-list__main">
-                <button className="text-link" onClick={props.onOpenDocs}>
-                  {d.title ?? "Untitled doc"}
-                </button>
-                {d.state !== "active" && <span className={d.state === "unavailable" ? "badge badge--warn" : "badge"}>{d.state}</span>}
-                {d.pending > 0 && <span className="row-list__meta">{d.pending} paragraphs waiting to be read</span>}
-              </span>
-              <span className="row-list__meta">synced {when(d.last_synced_at)}</span>
-              {d.last_error && <span className="doc__error row-list__full">{d.last_error}</span>}
-            </li>
-          ))}
-        </ul>
+        <>
+          <p className="hint" title={HOT_COLD_HELP}>
+            {docSummary(data.docs)}
+          </p>
+          <ul className="overview-docs">
+            {data.docs.map((d) => (
+              <DocCard key={d.id} doc={d} />
+            ))}
+          </ul>
+        </>
       )}
 
       <h3>Recently found</h3>

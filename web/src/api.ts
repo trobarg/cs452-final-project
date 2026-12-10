@@ -100,8 +100,35 @@ export interface CampaignOverview {
     orphaned: EntityRef[];
     readyForImages: EntityRef[];
   };
-  docs: { id: number; title: string | null; state: string; last_synced_at: string | null; last_error: string | null; pending: number }[];
+  docs: OverviewDoc[];
   recent: (EntityRef & { created_at: string })[];
+}
+
+/** Everything the overview shows about one doc in the campaign. */
+export interface OverviewDoc {
+  id: number;
+  google_file_id: string;
+  title: string | null;
+  state: "active" | "paused" | "unavailable";
+  /** When the doc was added to the campaign. */
+  created_at: string;
+  last_synced_at: string | null;
+  last_updated_at: string | null;
+  /** Google's last-modified time, as of the last time the app read the doc's content. */
+  last_modified_time: string | null;
+  last_error: string | null;
+  paragraphs: number;
+  pending: number;
+  /** Entries (not dismissed) the doc mentions, and how many no other doc mentions. */
+  entries: number;
+  entries_only_here: number;
+  last_sync: {
+    status: "succeeded" | "skipped" | "failed";
+    finished_at: string;
+    chunks_added: number;
+    chunks_removed: number;
+    entities_created: number;
+  } | null;
 }
 
 export interface BatchStatus {

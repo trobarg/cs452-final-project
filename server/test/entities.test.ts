@@ -534,6 +534,8 @@ describe("EntityService", () => {
     assert.deepEqual(overview.attention.readyForImages.map((r) => r.id), [khorda]);
     assert.ok(!overview.attention.readyForImages.some((r) => r.id === plain));
     assert.deepEqual(overview.docs.map((d) => d.title), ["Myridia"]);
+    // Every mentioned entry that isn't dismissed, and all of them only in this one doc.
+    assert.deepEqual([overview.docs[0]!.entries, overview.docs[0]!.entries_only_here], [5, 5]);
     assert.equal(overview.recent.length, 6); // extracted, not dismissed
   });
 });

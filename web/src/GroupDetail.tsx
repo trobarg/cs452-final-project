@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, type Category, type GroupDetail as GroupDetailData } from "./api.ts";
 import { EntityPicker } from "./EntityPicker.tsx";
-import { CheckIcon, GroupIcon, LinkIcon, TrashIcon } from "./icons.tsx";
+import { CheckIcon, GroupIcon, LinkIcon, TrashIcon, XIcon } from "./icons.tsx";
 
 const CATEGORY_LABELS: Record<Category, string> = {
   portrait: "Portrait",
@@ -220,8 +220,9 @@ export function GroupDetail(props: {
                   {l.other_name}
                 </button>{" "}
                 <button
-                  className="link-button"
+                  className="link-button icon-link"
                   disabled={saving}
+                  title="Remove this link for every version in the group"
                   onClick={() =>
                     run(async () => {
                       await api.unlink(l.link_id);
@@ -229,7 +230,7 @@ export function GroupDetail(props: {
                     })
                   }
                 >
-                  Unlink
+                  <XIcon /> Unlink
                 </button>
               </li>
             ))}
@@ -265,7 +266,7 @@ export function GroupDetail(props: {
                     suggested
                   </span>
                   <button
-                    className="link-button keep-button"
+                    className="link-button icon-link"
                     disabled={saving}
                     title="Keep this version in the group. The badge goes away."
                     onClick={() =>
@@ -279,11 +280,8 @@ export function GroupDetail(props: {
                   </button>
                 </>
               )}
-              <span className="entity-row__count" title="Mentions in the docs">
-                {m.live_mention_count}
-              </span>
               <button
-                className="link-button"
+                className="link-button icon-link"
                 disabled={saving}
                 title="Take this version out of the group. Sync won't add it back."
                 onClick={() =>
@@ -298,8 +296,11 @@ export function GroupDetail(props: {
                   })
                 }
               >
-                Remove
+                <XIcon /> Remove
               </button>
+              <span className="entity-row__count" title="Mentions in the docs">
+                {m.live_mention_count}
+              </span>
             </div>
             {isDocDraft(m) && <p className="hint">Pre-filled from the doc and not saved yet.</p>}
             <textarea

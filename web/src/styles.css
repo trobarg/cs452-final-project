@@ -580,8 +580,14 @@ textarea {
 
 .detail-actions {
   display: flex;
+  align-items: center;
   gap: 8px;
   margin-top: 8px;
+}
+
+/* A note beside the buttons lines up with their middle. */
+.detail-actions .hint {
+  margin: 0;
 }
 
 .excerpts {
@@ -1232,13 +1238,14 @@ button.action:hover:not(:disabled) {
 }
 
 /* "Keep" next to a suggested badge. */
-.keep-button {
+/* Clickable text with a small icon in front: ✓ Keep, ✕ Remove, ✕ Unlink. */
+.icon-link {
   display: inline-flex;
   align-items: center;
   gap: 3px;
 }
 
-.keep-button svg {
+.icon-link svg {
   width: 13px;
   height: 13px;
 }
@@ -1315,6 +1322,38 @@ button.action:hover:not(:disabled) {
 }
 
 /* --- campaign overview ------------------------------------------------------- */
+
+.overview-docs {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.overview-doc {
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border-faint);
+}
+
+.overview-doc__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 2px;
+}
+
+/* When the doc was added, at the far end of its title line. */
+.overview-doc__added {
+  margin-left: auto;
+  padding-left: 16px;
+  font-size: 0.85rem;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.overview-doc__line {
+  font-size: 0.85rem;
+  color: var(--muted);
+}
 
 .overview h2 {
   margin: 0 0 4px;
@@ -1680,6 +1719,7 @@ button.action:hover:not(:disabled) {
   text-align: left;
   cursor: pointer;
   border-radius: 3px;
+  text-decoration: none; /* also when it's a real link */
 }
 
 .text-link:hover,

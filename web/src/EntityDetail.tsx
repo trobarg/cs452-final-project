@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { api, type Category, type EntityChanges, type EntityDetail as EntityDetailData, type MentionDetail } from "./api.ts";
 import { EntityPicker } from "./EntityPicker.tsx";
 import { ImagesPanel } from "./ImagesPanel.tsx";
-import { CheckIcon, DismissIcon, GroupIcon, LinkIcon, MergeIcon, RestoreIcon, ReviewedIcon, TrashIcon } from "./icons.tsx";
+import { CheckIcon, DismissIcon, GroupIcon, LinkIcon, MergeIcon, RestoreIcon, ReviewedIcon, TrashIcon, XIcon } from "./icons.tsx";
 
 const CATEGORY_LABELS: Record<Category, string> = {
   portrait: "Portrait",
@@ -407,7 +407,7 @@ export function EntityDetail(props: {
                     suggested
                   </span>
                   <button
-                    className="link-button keep-button"
+                    className="link-button icon-link"
                     disabled={saving}
                     title="Keep this entry in the group. Sync won't change it, and the badge goes away."
                     onClick={() => run(async () => apply(await api.keepGroupMembership(entity.id), false))}
@@ -417,12 +417,12 @@ export function EntityDetail(props: {
                 </>
               )}
               <button
-                className="link-button"
+                className="link-button icon-link"
                 disabled={saving}
                 title="Take this entry out of the group. Sync won't group it again."
                 onClick={() => run(async () => apply(await api.ungroup(entity.id), false))}
               >
-                Remove from group
+                <XIcon /> Remove from group
               </button>
             </div>
           </div>
@@ -465,7 +465,7 @@ export function EntityDetail(props: {
                       suggested
                     </span>{" "}
                     <button
-                      className="link-button keep-button"
+                      className="link-button icon-link"
                       disabled={saving}
                       title="Keep this link. The badge goes away."
                       onClick={() =>
@@ -480,7 +480,7 @@ export function EntityDetail(props: {
                   </>
                 )}{" "}
                 <button
-                  className="link-button"
+                  className="link-button icon-link"
                   disabled={saving}
                   title={
                     l.via_group === 1
@@ -494,7 +494,7 @@ export function EntityDetail(props: {
                     })
                   }
                 >
-                  Unlink
+                  <XIcon /> Unlink
                 </button>
               </li>
             ))}

@@ -150,3 +150,13 @@ export function ChevronDownIcon() {
     </svg>
   );
 }
+
+/** An X: take something out (of a group, a link), the counterpart of the checkmark. */
+export function XIcon() {
+  return (
+    <svg {...base}>
+      <line x1="18" y1="6" x2="6" y2="18" />
+      <line x1="6" y1="6" x2="18" y2="18" />
+    </svg>
+  );
+}
