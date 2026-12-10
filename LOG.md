@@ -11,4 +11,5 @@
 | 12/8–12/9/2026 | Phase 5: Brave API setup; image search with Claude-written queries; safe image downloads; batch search; full-size previews; Openverse limited to artwork for scenes and items; neutral query wording | 3 |
 | 12/9/2026 | Phase 6: Foundry export and campaign settings; campaign overview page; toolbar icons and dialog motion; duplicate-matching fix | 2 |
 | 12/9/2026 | Description CSV export/import; accepting suggested groups and links; sync timing (resume syncs, last update received, auto-sync pauses); UI rework: per-tab state, resizable panes, pinned list tools, group rows, overview layout, action icons, single theme block | 5 |
-| | **Total** | **26** |
+| 12/10/2026 | Openverse made opt-in; hot/cold docs and sync all including cold; adjustable auto-sync with timer restart; top bar sync notes; overview doc details and duplicate actions; X icons and group view fixes | 1 |
+| | **Total** | **27** |
