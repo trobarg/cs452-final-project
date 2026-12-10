@@ -219,7 +219,10 @@ export interface DocumentSummary {
   google_file_id: string;
   title: string | null;
   state: "active" | "paused" | "removed" | "unavailable";
+  /** The last time the app was in sync with the doc: a successful check, whether or not it found changes. */
   last_synced_at: string | null;
+  /** The last time a sync brought in updates (paragraphs added or removed). */
+  last_updated_at: string | null;
   last_error: string | null;
   live_chunks: number;
   pending_extraction: number;
@@ -337,7 +340,9 @@ export const api = {
     post<{ document: DocumentSummary; sync: SyncResult }>(`/api/campaigns/${campaignId}/documents`, { url }),
   syncCampaign: (campaignId: number) => post<SyncResult[]>(`/api/campaigns/${campaignId}/sync`),
   pauseDocument: (documentId: number) => post<DocumentSummary>(`/api/documents/${documentId}/pause`),
-  resumeDocument: (documentId: number) => post<DocumentSummary>(`/api/documents/${documentId}/resume`),
+  /** Resumes tracking and syncs the doc right away. */
+  resumeDocument: (documentId: number) =>
+    post<{ document: DocumentSummary; sync: SyncResult }>(`/api/documents/${documentId}/resume`),
   removeDocument: (documentId: number, deleteUntouched: boolean) =>
     post<{ chunksRemoved: number; entitiesDeleted: number }>(`/api/documents/${documentId}/remove`, { deleteUntouched }),
 };

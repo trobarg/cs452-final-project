@@ -1,5 +1,5 @@
 import { useEffect, useState, type SyntheticEvent } from "react";
-import { api, type DocumentSummary } from "./api.ts";
+import { api, type DocumentSummary, type SyncResult } from "./api.ts";
 import { Modal, ModalHeader } from "./Modal.tsx";
 
 const STATE_LABELS: Record<DocumentSummary["state"], string> = {
@@ -10,7 +10,14 @@ const STATE_LABELS: Record<DocumentSummary["state"], string> = {
 };
 
 function when(iso: string | null): string {
-  return iso ? new Date(iso).toLocaleString() : "never";
+  return iso ? new Date(iso).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "never";
+}
+
+/** What a sync of one doc did, in a sentence. */
+function describe(title: string | null, sync: SyncResult): string {
+  if (sync.error) return `"${title}": ${sync.error}`;
+  if (sync.status === "skipped") return `"${title}" is back, with no edits since it was paused.`;
+  return `"${title}" is back: ${sync.chunksAdded} paragraphs added, ${sync.chunksRemoved} removed, ${sync.entitiesCreated} new entries.`;
 }
 
 /** The docs that feed a campaign: add, pause, resume and remove (SPEC.md 6.1). */
@@ -35,11 +42,12 @@ export function DocsPanel(props: { campaignId: number; campaignName: string; onC
     try {
       const result = await action();
       if (result) setMessage(result);
-      await load();
-      props.onChanged();
     } catch (err) {
       setError((err as Error).message);
     } finally {
+      // Even a failed action may have changed something (a resumed doc whose sync then failed).
+      await load();
+      props.onChanged();
       setBusy(null);
     }
   }
@@ -83,13 +91,24 @@ export function DocsPanel(props: { campaignId: number; campaignName: string; onC
                 </span>
               </div>
               <div className="doc__meta">
-                {doc.live_chunks} paragraphs · last synced {when(doc.last_synced_at)}
+                {doc.live_chunks} paragraphs · last synced {when(doc.last_synced_at)} · last update received{" "}
+                {when(doc.last_updated_at)}
                 {doc.pending_extraction > 0 && ` · ${doc.pending_extraction} waiting to be read`}
               </div>
               {doc.last_error && <div className="doc__error">{doc.last_error}</div>}
               <div className="doc__actions">
                 {doc.state === "paused" ? (
-                  <button className="secondary" disabled={!!busy} onClick={() => run("Resuming…", () => api.resumeDocument(doc.id).then(() => {}))}>
+                  <button
+                    className="secondary"
+                    disabled={!!busy}
+                    title="Start tracking this doc again. It syncs right away to catch up on edits made while paused."
+                    onClick={() =>
+                      run("Resuming and syncing. If the doc changed a lot, reading it can take a few minutes…", async () => {
+                        const { document, sync } = await api.resumeDocument(doc.id);
+                        return describe(document.title, sync);
+                      })
+                    }
+                  >
                     Resume
                   </button>
                 ) : (

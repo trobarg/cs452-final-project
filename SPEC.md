@@ -41,7 +41,7 @@ The hard parts are the data model and sync. The docs keep growing, and the app h
 ## 4. Workflow
 
 0. **Set up a campaign** (once): create a campaign such as "Myridia" and add its doc or docs by pasting each doc's URL. Docs can be added, paused or removed later (section 6.1). Everything below happens inside the selected campaign.
-1. **Sync** runs when the app starts, when I click *Sync now*, and every few minutes while the app is open. New entities show up in their tabs marked **new**. The app never prompts me for anything.
+1. **Sync** runs when the app starts, when I click *Sync now*, when a paused doc is resumed, and every few minutes while the app is open and at least one doc is tracked. With no tracked docs, automatic sync is off. Being *in sync* means the last check succeeded, whether or not it found changes. The toolbar shows when the app was last in sync with every tracked doc, and its tooltip shows when updates last came in. New entities show up in their tabs marked **new**. The app never prompts me for anything.
 2. **Browse** the five tabs: *Portraits, Creatures, Scenes, Battlemaps, Items*. Entries can be sorted by name, by mention count, by first appearance in the doc, or by recently added, and filtered by status or "has images." The default view hides dismissed and orphaned entries. A view switch with counts, such as *Orphaned (3) · Dismissed (12) · All*, shows them, and from there I can restore or permanently delete an entry.
 3. **Review** an entity when I choose. Its page shows the mentions (doc excerpts) and any appearance details the extraction found. From there I can rename, recategorize, dismiss, merge it with another entity, put it in a group, or link a scene to a battlemap.
 4. **Describe** the entity. It has one description, which I write. The app may pre-fill it from appearance details in the doc.
@@ -112,7 +112,7 @@ Extraction and resolution run per campaign: the entity list sent to Claude only 
 |---|---|
 | **Add** | Paste a doc URL into a campaign. The app checks that it can read the doc, stores it as `active`, and runs a first sync, which extracts every chunk. If the doc was removed from this campaign before, it's reactivated rather than added twice. |
 | **Pause** | State becomes `paused`. Sync skips the doc. Its chunks, mentions and entities are kept as they are. |
-| **Resume** | State returns to `active`, and the next sync picks up whatever changed while it was paused. |
+| **Resume** | State returns to `active`, and the doc syncs right away to pick up whatever changed while it was paused. |
 | **Remove** | State becomes `removed`. A final sync run marks all its chunks removed, so entities that only this doc mentioned become orphaned. **My work is never deleted:** entities with a description, images, a group, links or manual edits stay. An optional checkbox also deletes the doc's untouched entities (still `new`, no description, no images). |
 | **Unavailable** | The doc was deleted in Drive or access was lost. Sync records the error, sets the state to `unavailable`, and changes nothing else. Fixing access and syncing again sets it back to `active`. |
 
@@ -346,7 +346,7 @@ erDiagram
 └──────────────────────────────┴────────────────────────────────────────┘
 ```
 
-The list supports multi-select for merge and group. **Docs ⚙** opens the current campaign's doc list, with each doc's state, last sync time and last error, plus buttons to add, pause, resume and remove docs. **+ Add** adds an entity by hand.
+The list supports multi-select for merge and group. **Docs ⚙** opens the current campaign's doc list, with each doc's state, when it was last in sync (`last_synced_at`), when it last sent updates (derived from `SYNC_RUN`), and its last error, plus buttons to add, pause, resume and remove docs. **+ Add** adds an entity by hand.
 
 ## 12. Build plan
 

@@ -23,6 +23,7 @@ export interface DocumentRow {
   state: DocumentState;
   last_version: string | null;
   last_modified_time: string | null;
+  /** The last time the app was in sync with the doc: a successful check, whether or not it found changes. */
   last_synced_at: string | null;
   last_error: string | null;
   created_at: string;
@@ -31,6 +32,8 @@ export interface DocumentRow {
 export interface DocumentSummary extends DocumentRow {
   live_chunks: number;
   pending_extraction: number;
+  /** The last time a sync brought in updates (paragraphs added or removed), from the sync history. */
+  last_updated_at: string | null;
 }
 
 export interface SyncResult {
@@ -90,7 +93,10 @@ export class SyncService {
                 (SELECT COUNT(*) FROM chunk c
                   WHERE c.document_id = d.id AND c.removed_sync_id IS NULL) AS live_chunks,
                 (SELECT COUNT(*) FROM chunk c
-                  WHERE c.document_id = d.id AND c.removed_sync_id IS NULL AND c.extracted_at IS NULL) AS pending_extraction
+                  WHERE c.document_id = d.id AND c.removed_sync_id IS NULL AND c.extracted_at IS NULL) AS pending_extraction,
+                (SELECT MAX(r.finished_at) FROM sync_run r
+                  WHERE r.document_id = d.id AND r.status = 'succeeded'
+                    AND r.chunks_added + r.chunks_removed > 0) AS last_updated_at
            FROM document d
           WHERE d.campaign_id = ?
           ORDER BY d.created_at, d.id`,
@@ -210,6 +216,7 @@ export class SyncService {
       if (!options.force && doc.last_version !== null && meta.version === doc.last_version) {
         this.db.transaction(() => {
           this.db
+            // Finding no changes still means the app is in sync with the doc.
             .prepare("UPDATE document SET state = 'active', title = ?, last_synced_at = ?, last_error = NULL WHERE id = ?")
             .run(meta.name, now(), documentId);
           this.finishRun(syncRunId, "skipped", meta.version, result);
@@ -287,11 +294,13 @@ export class SyncService {
     return this.getDocument(documentId);
   }
 
-  resume(documentId: number): DocumentRow {
+  /** Starts tracking a paused doc again, and syncs it right away to catch up on edits made meanwhile. */
+  async resume(documentId: number): Promise<{ document: DocumentRow; sync: SyncResult }> {
     const doc = this.getDocument(documentId);
     if (doc.state !== "paused") throw conflict(`Only paused docs can be resumed; this one is ${doc.state}.`);
     this.db.prepare("UPDATE document SET state = 'active' WHERE id = ?").run(documentId);
-    return this.getDocument(documentId);
+    const sync = await this.syncDocument(documentId);
+    return { document: this.getDocument(documentId), sync };
   }
 
   /**

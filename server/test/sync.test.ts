@@ -211,8 +211,26 @@ describe("SyncService", () => {
     sync.pause(document.id);
     assert.deepEqual(await sync.syncCampaign(campaignId), []);
     await assert.rejects(sync.syncDocument(document.id), /paused/);
-    sync.resume(document.id);
+    // Resuming syncs at once, so edits made while paused come in without waiting for the timer.
+    google.files.get(DOC_ID)!.version++;
+    const resumed = await sync.resume(document.id);
+    assert.equal(resumed.document.state, "active");
+    assert.equal(resumed.sync.status, "succeeded");
     assert.equal((await sync.syncCampaign(campaignId)).length, 1);
+  });
+
+  test("a check that finds no changes still counts as synced; last updated only moves when updates come in", async () => {
+    const { document } = await sync.addDocument(campaignId, DOC_URL);
+    const [added] = sync.listDocuments(campaignId);
+    assert.ok(added!.last_updated_at);
+    assert.ok(added!.last_synced_at);
+
+    await new Promise((resolve) => setTimeout(resolve, 5)); // so the two times differ
+    const skipped = await sync.syncDocument(document.id);
+    assert.equal(skipped.status, "skipped");
+    const [checked] = sync.listDocuments(campaignId);
+    assert.ok(checked!.last_synced_at! > added!.last_synced_at!);
+    assert.equal(checked!.last_updated_at, added!.last_updated_at);
   });
 
   test("removing a doc orphans its entities; deleteUntouched deletes only the ones I never touched", async () => {
