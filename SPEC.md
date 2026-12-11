@@ -1,6 +1,6 @@
 # Spec: Campaign Image Finder
 
-**Status:** Draft, 12/5/2026. **Due:** Thursday 12/10/2026, 11:59 PM MT.
+**Status:** Final, 12/10/2026. Drafted 12/5 and kept up to date as the design changed during the build; section 12 compares the plan with how it went. **Due:** Thursday 12/10/2026, 11:59 PM MT.
 
 ## 1. Summary
 
@@ -22,10 +22,19 @@ The hard parts are the data model and sync. The docs keep growing, and the app h
 - Batch image search: run searches for many entities with one button, then review the results entity by entity.
 - Copy chosen images into Foundry's `Data` folder.
 
+Everything above was built. None of the stretch items below were reached.
+
 **Later (stretch)**
-- AI image generation from the description.
+- AI image generation from the description, through any provider (each one a new image source behind the existing interface).
 - A desktop window (Electron) around the same app.
 - A real FoundryVTT module.
+
+**Future ideas from collaboration** (12/10 demo with a fellow DM; details and feasibility in [COLLABORATION.md](COLLABORATION.md))
+- Hosting the app, with accounts, so it works for other people and on phones.
+- Starting image searches automatically for new entries after a sync, with a cap on cost.
+- Learning image preferences from what I keep and reject.
+- Custom entity categories per campaign.
+- Exports for other virtual tabletops, such as Fantasy Grounds and Roll20.
 
 **Out of scope**
 - Multiple users, hosting and accounts.
@@ -128,7 +137,9 @@ Moving a doc to another campaign isn't supported in v1. Remove it and add it to 
 | Search query writing | Claude Opus 5.5 | Turns a description into 2–3 image search queries. |
 | Image generation (stretch) | Not chosen yet | Claude doesn't generate images, so this needs a separate provider. |
 
-**Cost:** the whole doc is about 16k tokens today, so the first full extraction costs well under a dollar. Incremental syncs and query writing cost cents. A cheaper model, such as Claude Haiku 5.5, is an option if quality holds.
+**Cost:** the whole doc is about 16k tokens today, so the first full extraction costs well under a dollar. Incremental syncs and query writing cost cents.
+
+**Opus vs. Haiku (tried during phase 3):** Claude Haiku 5.5 found capitalized names well but missed passing references to things that weren't capitalized, took longer because it spent many more tokens reasoning, and couldn't pull accurate appearance details. So extraction stays on Opus. The model is still a setting (`EXTRACTION_MODEL` in `.env`), and using different models for different tasks is an option later.
 
 ## 8. Image sources
 
@@ -358,18 +369,20 @@ The phases add up to about 43 hours, a little over the expected 30–40. If time
 2. Description import/export (4b).
 3. The link UI in phase 4.
 
-| # | Phase | Hours | Done when |
-|---|---|---|---|
-| 1 | Finish the spec, scaffold the project, write the SQL schema and migrations | 4 | `npm run dev` serves an empty UI and the DB is created |
-| 2 | Google OAuth, campaigns and doc lifecycle, fetch, chunk, hash and diff, sync runs | 6 | Re-syncing the Myridia doc reports correct added/removed/unchanged counts. Pause and remove behave as in section 6.1. |
-| 3 | Claude extraction, entity resolution, suggested groups and links | 7 | The first sync fills the tabs, and an edit to the doc changes only the affected entities. A rejected suggestion stays rejected after a re-sync. |
-| 4 | UI: campaign switcher, docs panel, tabs, sorting, views (orphaned, dismissed, all), detail view, merge, group, dismiss, restore, delete, add, links | 9 | All the corrections in section 5 work and survive a re-sync |
-| 4b | Description export/import (CSV) | 2 | A round trip through a spreadsheet updates descriptions, and a row edited in the app meanwhile is skipped |
-| 5 | Image search: query writing, Brave and Openverse, candidates, keep/download, batch search | 6 | I can find and keep a portrait for an NPC, and run searches for a whole tab at once |
-| 6 | Export to Foundry's `Data` folder | 1 | Kept images appear in Foundry's file picker |
-| 7 | Collaboration (required, at least 3 h, in class on Mon 12/7 and Wed 12/9) | 3 | Notes for the collaboration report |
-| 8 | Final report, diagrams, demo GIF/video, class post, collaboration PDF | 5 | Submitted |
-| — | *Stretch:* image generation | +3 | — |
+| # | Phase | Planned | Actual | Done when |
+|---|---|---|---|---|
+| 1 | Finish the spec, scaffold the project, write the SQL schema and migrations | 4 | 3 | `npm run dev` serves an empty UI and the DB is created |
+| 2 | Google OAuth, campaigns and doc lifecycle, fetch, chunk, hash and diff, sync runs | 6 | 3 | Re-syncing the Myridia doc reports correct added/removed/unchanged counts. Pause and remove behave as in section 6.1. |
+| 3 | Claude extraction, entity resolution, suggested groups and links | 7 | 4 | The first sync fills the tabs, and an edit to the doc changes only the affected entities. A rejected suggestion stays rejected after a re-sync. |
+| 4 | UI: campaign switcher, docs panel, tabs, sorting, views (orphaned, dismissed, all), detail view, merge, group, dismiss, restore, delete, add, links | 9 | 5 | All the corrections in section 5 work and survive a re-sync |
+| 4b | Description export/import (CSV) | 2 | in R | A round trip through a spreadsheet updates descriptions, and a row edited in the app meanwhile is skipped |
+| 5 | Image search: query writing, Brave and Openverse, candidates, keep/download, batch search | 6 | 3 | I can find and keep a portrait for an NPC, and run searches for a whole tab at once |
+| 6 | Export to Foundry's `Data` folder | 1 | 2 | Kept images appear in Foundry's file picker |
+| R | *Not planned:* refinement from using the app: CSV, accepting suggestions, sync timing, hot/cold docs, auto-sync setting, UI rework | — | 6 | — |
+| 7 | Collaboration (required, at least 3 h, planned in class on Mon 12/7 and Wed 12/9) | 3 | 3 | Notes for the collaboration report |
+| 8 | Final report, diagrams, demo GIF/video, class post, collaboration PDF | 5 | 4 | Submitted |
+| — | *Stretch:* image generation | +3 | — | — |
+| | **Total** | **43** | **33** | |
 
 **Day by day** (about 6 hours a day, Sat 12/5 to Thu 12/10):
 
@@ -383,6 +396,15 @@ The phases add up to about 43 hours, a little over the expected 30–40. If time
 | Thu 12/10 | Phases 6, 8 | Report, demo, class post and collaboration PDF submitted by 11:59 PM |
 
 Phases 1–3 are the foundation. Leave Thursday evening for the report, no matter what.
+
+### How it went
+
+The full log is in [LOG.md](LOG.md): 33 hours, against 43 planned.
+- **Nothing on the cut list was cut.** Foundry export, the CSV round trip, and the link UI were all built. Only the stretch items (image generation, Electron, a Foundry module) were left for later.
+- **The foundation came in under plan.** The sync, extraction, and image search phases each took about half their planned time, partly because the spec had settled the data model before any code depended on it.
+- **Refinement took the time instead.** About 6 hours went into changes that came from using the app on the real campaign doc rather than from the plan: the hot/cold doc model and *Sync all docs, including cold*, an adjustable auto-sync interval, accepting suggested groups and links, the campaign overview's details, Openverse becoming opt-in, and a UI rework.
+- **The schedule slipped a day in the middle.** Phases 1–3 matched the plan (12/4–12/6, with a planning session on 12/4). Monday 12/7 had only the in-class collaboration hour, so phase 4 moved to 12/8, phases 5 and 6 to 12/8–12/9, and refinement, the remaining collaboration, and the report to 12/9–12/10.
+- **Collaboration changed shape.** The Wednesday 12/9 class session didn't happen for me, so the remaining 2 hours became a demo for a friend who is a CS major and a DM on 12/10. His feedback became the future ideas in section 2.
 
 ## 13. How this maps to the final report
 
@@ -398,7 +420,7 @@ Phases 1–3 are the foundation. Leave Thursday evening for the report, no matte
 
 ## 14. Open questions
 
-1. Which image generation provider? Decide when phase 5 is done.
+1. Which image generation provider? Not decided, since generation wasn't reached. Following the 12/10 collaboration feedback, the plan is to support any provider behind the image source interface rather than pick one.
 
 **Decided**
 - Scene ↔ battlemap links use an exclusive arc, so each end is an entity or a group (section 9).

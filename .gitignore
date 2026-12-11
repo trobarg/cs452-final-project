@@ -7,3 +7,6 @@ data/
 credentials/
 *.local
 .DS_Store
+# Demo recordings (too large for GitHub; the video is linked from REPORT.md)
+*.mov
+*.mp4
