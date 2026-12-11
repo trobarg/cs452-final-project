@@ -12,4 +12,6 @@
 | 12/9/2026 | Phase 6: Foundry export and campaign settings; campaign overview page; toolbar icons and dialog motion; duplicate-matching fix | 2 |
 | 12/9/2026 | Description CSV export/import; accepting suggested groups and links; sync timing (resume syncs, last update received, auto-sync pauses); UI rework: per-tab state, resizable panes, pinned list tools, group rows, overview layout, action icons, single theme block | 5 |
 | 12/10/2026 | Openverse made opt-in; hot/cold docs and sync all including cold; adjustable auto-sync with timer restart; top bar sync notes; overview doc details and duplicate actions; X icons and group view fixes | 1 |
-| | **Total** | **27** |
+| 12/10/2026 | Collaboration: demoed the app to a friend (a CS major who is also a DM) and got his feedback on it | 2 |
+| 12/10/2026 | Final report and collaboration report: diagrams, technology sections, Opus vs. Haiku write-up, proofreading; spec updated to match the finished project | 4 |
+| | **Total** | **33** |
