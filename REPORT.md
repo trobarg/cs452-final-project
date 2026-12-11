@@ -188,3 +188,5 @@ There's no second server to fail over to. Instead, the app is built so that fail
 - **Tests:** 110 automated tests (`npm test`) covering the schema constraints, sync and diff, extraction and resolution, entity corrections, image search and downloads, CSV import, and Foundry export.
 - **Design:** [SPEC.md](SPEC.md) has the full design: concepts and rules, sync design, document lifecycle, data model, and build plan.
 - **Running it:** see [README.md](README.md).
+- **Class post:** [my post in the Report - Final Project channel](https://teams.cloud.microsoft/l/message/19:b7a9fa30a7b445a086318d36000bc4af@thread.tacv2/1796967431670?tenantId=c6fc6e9b-51fb-48a8-b779-9ee564b40413&groupId=a934451f-d246-405c-b387-774fdd5b47c2&parentMessageId=1796967431670&teamName=CS%20452%20(Fall%202026)%20001&channelName=Report%20-%20Final%20Project&createdTime=1796967431670)
+- **Sharing:** no, don't share. Please don't link to this repo as an example for future students.
