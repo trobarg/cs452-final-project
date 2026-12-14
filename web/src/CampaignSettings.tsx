@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, type Campaign, type CampaignSettings as Settings, type ExportResult } from "./api.ts";
+import { AutoSyncSetting } from "./AutoSyncSetting.tsx";
 import { Modal, ModalHeader } from "./Modal.tsx";
 
 /** Rename a campaign, set how often it auto-syncs, choose where images are exported for Foundry, export them, or delete it. */
@@ -13,7 +14,6 @@ export function CampaignSettings(props: {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [name, setName] = useState("");
   const [folder, setFolder] = useState("");
-  const [minutes, setMinutes] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
@@ -24,7 +24,6 @@ export function CampaignSettings(props: {
     setSettings(s);
     setName(s.name);
     setFolder(s.export_folder ?? "");
-    setMinutes(String(s.auto_sync_minutes));
   };
 
   useEffect(() => {
@@ -50,9 +49,6 @@ export function CampaignSettings(props: {
 
   const nameChanged = name.trim() !== settings.name && name.trim() !== "";
   const folderChanged = folder.trim() !== (settings.export_folder ?? "");
-  const minutesValue = Number(minutes);
-  const minutesValid = Number.isInteger(minutesValue) && minutesValue >= 1 && minutesValue <= 1440;
-  const minutesChanged = minutesValid && minutesValue !== settings.auto_sync_minutes;
 
   return (
     <Modal label={`Settings for ${settings.name}`} onClose={props.onClose}>
@@ -82,41 +78,14 @@ export function CampaignSettings(props: {
           </button>
         </div>
 
-        <h3>Auto-sync</h3>
-        <p className="hint">
-          While the app is open, hot docs are checked for edits this often, counted from the latest sync, so syncing by hand
-          restarts the wait. Cold docs are never auto-synced.
-        </p>
-        <div className="move-new">
-          <label className="inline-field">
-            Every
-            <input
-              aria-label="Auto-sync every this many minutes"
-              type="number"
-              min={1}
-              max={1440}
-              step={1}
-              value={minutes}
-              onChange={(e) => setMinutes(e.target.value)}
-            />
-            minutes
-          </label>
-          <button
-            disabled={busy || !minutesChanged}
-            title={minutesValid ? undefined : "Use a whole number of minutes from 1 to 1440 (a day)."}
-            onClick={() =>
-              run(async () => {
-                const updated = await api.updateCampaign(props.campaignId, { autoSyncMinutes: minutesValue });
-                show(updated);
-                props.onUpdated(updated);
-                setMessage(`Auto-sync set to every ${updated.auto_sync_minutes} minute${updated.auto_sync_minutes === 1 ? "" : "s"}.`);
-              })
-            }
-          >
-            Save
-          </button>
-        </div>
-        {!minutesValid && minutes !== "" && <p className="doc__error">Use a whole number of minutes from 1 to 1440 (a day).</p>}
+        <AutoSyncSetting
+          campaignId={props.campaignId}
+          minutes={settings.auto_sync_minutes}
+          onUpdated={(updated) => {
+            show(updated);
+            props.onUpdated(updated);
+          }}
+        />
 
         <h3>Export to Foundry</h3>
         <p className="hint">

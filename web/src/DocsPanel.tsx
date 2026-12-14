@@ -1,12 +1,13 @@
 import { useEffect, useState, type SyntheticEvent } from "react";
-import { api, type DocumentSummary, type SyncResult } from "./api.ts";
-import { HOT_COLD_HELP } from "./docStatus.ts";
+import { api, type Campaign, type DocumentSummary, type SyncResult } from "./api.ts";
+import { AutoSyncSetting } from "./AutoSyncSetting.tsx";
+import { ACTIVE_PAUSED_HELP } from "./docStatus.ts";
 import { Modal, ModalHeader } from "./Modal.tsx";
 
-// Hot docs are auto-synced; cold ones have auto-sync paused (docStatus.ts).
+// Active docs are auto-synced; paused ones are skipped by auto-sync (docStatus.ts).
 const STATE_LABELS: Record<DocumentSummary["state"], string> = {
-  active: "Hot",
-  paused: "Cold",
+  active: "Active",
+  paused: "Paused",
   removed: "Removed",
   unavailable: "Unavailable",
 };
@@ -18,12 +19,18 @@ function when(iso: string | null): string {
 /** What a sync of one doc did, in a sentence. */
 function describe(title: string | null, sync: SyncResult): string {
   if (sync.error) return `"${title}": ${sync.error}`;
-  if (sync.status === "skipped") return `"${title}" is hot again, with no edits since auto-sync was paused.`;
-  return `"${title}" is hot again: ${sync.chunksAdded} paragraphs added, ${sync.chunksRemoved} removed, ${sync.entitiesCreated} new entries.`;
+  if (sync.status === "skipped") return `"${title}" is active again, with no edits since auto-sync was paused.`;
+  return `"${title}" is active again: ${sync.chunksAdded} paragraphs added, ${sync.chunksRemoved} removed, ${sync.entitiesCreated} new entries.`;
 }
 
-/** The docs that feed a campaign: add, pause or resume auto-sync (cold or hot), and remove (SPEC.md 6.1). */
-export function DocsPanel(props: { campaignId: number; campaignName: string; onClose: () => void; onChanged: () => void }) {
+/** The docs that feed a campaign: add, pause or resume auto-sync, and remove (SPEC.md 6.1). */
+export function DocsPanel(props: {
+  campaign: Campaign;
+  onClose: () => void;
+  onChanged: () => void;
+  /** After the auto-sync setting changes, with the campaign as saved. */
+  onCampaignUpdated: (campaign: Campaign) => void;
+}) {
   const [docs, setDocs] = useState<DocumentSummary[] | null>(null);
   const [url, setUrl] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
@@ -32,10 +39,10 @@ export function DocsPanel(props: { campaignId: number; campaignName: string; onC
   const [removing, setRemoving] = useState<DocumentSummary | null>(null);
   const [deleteUntouched, setDeleteUntouched] = useState(false);
 
-  const load = () => api.listDocuments(props.campaignId).then(setDocs).catch((err: Error) => setError(err.message));
+  const load = () => api.listDocuments(props.campaign.id).then(setDocs).catch((err: Error) => setError(err.message));
   useEffect(() => {
     load();
-  }, [props.campaignId]);
+  }, [props.campaign.id]);
 
   async function run(label: string, action: () => Promise<string | void>) {
     setBusy(label);
@@ -57,7 +64,7 @@ export function DocsPanel(props: { campaignId: number; campaignName: string; onC
   function add(event: SyntheticEvent) {
     event.preventDefault();
     run("Adding the doc and reading it. A long doc can take a few minutes…", async () => {
-      const { document, sync } = await api.addDocument(props.campaignId, url);
+      const { document, sync } = await api.addDocument(props.campaign.id, url);
       setUrl("");
       return sync.error
         ? `Added "${document.title}", but: ${sync.error}`
@@ -69,8 +76,8 @@ export function DocsPanel(props: { campaignId: number; campaignName: string; onC
   const removed = (docs ?? []).filter((d) => d.state === "removed");
 
   return (
-    <Modal label={`Docs in ${props.campaignName}`} onClose={props.onClose}>
-        <ModalHeader title={`Docs in ${props.campaignName}`} />
+    <Modal label={`Docs in ${props.campaign.name}`} onClose={props.onClose}>
+        <ModalHeader title={`Docs in ${props.campaign.name}`} />
 
         {error && (
           <p className="banner banner--error" role="alert">
@@ -90,7 +97,7 @@ export function DocsPanel(props: { campaignId: number; campaignName: string; onC
                 </a>
                 <span
                   className={`badge${doc.state === "unavailable" ? " badge--warn" : doc.state === "active" ? " badge--ok" : ""}`}
-                  title={doc.state === "unavailable" ? "Hot, but the app can't read it right now." : HOT_COLD_HELP}
+                  title={doc.state === "unavailable" ? "Active, but the app can't read it right now." : ACTIVE_PAUSED_HELP}
                 >
                   {STATE_LABELS[doc.state]}
                 </span>
@@ -106,7 +113,7 @@ export function DocsPanel(props: { campaignId: number; campaignName: string; onC
                   <button
                     className="secondary"
                     disabled={!!busy}
-                    title="Make this doc hot again. It syncs right away to catch up on edits made while it was cold."
+                    title="Make this doc active again. It syncs right away to catch up on edits made while it was paused."
                     onClick={() =>
                       run("Resuming auto-sync and syncing. If the doc changed a lot, reading it can take a few minutes…", async () => {
                         const { document, sync } = await api.resumeDocument(doc.id);
@@ -120,7 +127,7 @@ export function DocsPanel(props: { campaignId: number; campaignName: string; onC
                   <button
                     className="secondary"
                     disabled={!!busy}
-                    title="Make this doc cold: auto-sync skips it until resumed, though Sync all docs still syncs it."
+                    title="Pause this doc: auto-sync skips it until resumed, though Sync all docs still syncs it."
                     onClick={() => run("Pausing auto-sync…", () => api.pauseDocument(doc.id).then(() => {}))}
                   >
                     Pause auto-sync
@@ -137,7 +144,7 @@ export function DocsPanel(props: { campaignId: number; campaignName: string; onC
         {removing && (
           <div className="confirm">
             <p>
-              Remove <strong>{removing.title ?? "this doc"}</strong> from {props.campaignName}? Entries only it mentions become
+              Remove <strong>{removing.title ?? "this doc"}</strong> from {props.campaign.name}? Entries only it mentions become
               orphaned. Anything you've described, grouped, linked or added images to is kept.
             </p>
             <label>
@@ -183,6 +190,12 @@ export function DocsPanel(props: { campaignId: number; campaignName: string; onC
             Removed earlier: {removed.map((d) => d.title ?? "Untitled doc").join(", ")}. Paste a doc's link again to bring it back.
           </p>
         )}
+
+        <AutoSyncSetting
+          campaignId={props.campaign.id}
+          minutes={props.campaign.auto_sync_minutes}
+          onUpdated={props.onCampaignUpdated}
+        />
     </Modal>
   );
 }

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, type BatchStatus, type CampaignOverview, type Category, type EntityRef, type OverviewDoc } from "./api.ts";
-import { HOT_COLD_HELP, docStatus, plural, shortWhen } from "./docStatus.ts";
+import { ACTIVE_PAUSED_HELP, docStatus, plural, shortWhen } from "./docStatus.ts";
 import { CheckIcon, XIcon } from "./icons.tsx";
 
 const CATEGORY_LABELS: Record<Category, string> = {
@@ -34,13 +34,13 @@ function lastSyncText(sync: NonNullable<OverviewDoc["last_sync"]>): string {
   );
 }
 
-/** The docs as a whole: hot and cold counts, and when each set was last all in sync. */
+/** The docs as a whole: active and paused counts, and when each set was last all in sync. */
 function docSummary(docs: OverviewDoc[]): string {
   const status = docStatus(docs);
   const parts = [status.countText];
   parts.push(status.allSynced ? `all docs in sync as of ${shortWhen(status.allSynced)}` : "not every doc synced yet");
-  if (status.hot > 0 && status.cold > 0) {
-    parts.push(status.hotSynced ? `hot docs in sync as of ${shortWhen(status.hotSynced)}` : "hot docs not all synced yet");
+  if (status.active > 0 && status.paused > 0) {
+    parts.push(status.activeSynced ? `active docs in sync as of ${shortWhen(status.activeSynced)}` : "active docs not all synced yet");
   }
   const paragraphs = docs.reduce((n, d) => n + d.paragraphs, 0);
   const pending = docs.reduce((n, d) => n + d.pending, 0);
@@ -51,7 +51,7 @@ function docSummary(docs: OverviewDoc[]): string {
 /** One doc on the overview, with everything known about it. */
 function DocCard(props: { doc: OverviewDoc }) {
   const d = props.doc;
-  const label = d.state === "paused" ? "Cold" : d.state === "unavailable" ? "Unavailable" : "Hot";
+  const label = d.state === "paused" ? "Paused" : d.state === "unavailable" ? "Unavailable" : "Active";
   return (
     <li className="overview-doc">
       <div className="overview-doc__head">
@@ -66,7 +66,7 @@ function DocCard(props: { doc: OverviewDoc }) {
         </a>
         <span
           className={`badge${d.state === "unavailable" ? " badge--warn" : d.state === "active" ? " badge--ok" : ""}`}
-          title={d.state === "unavailable" ? "Hot, but the app can't read it right now." : HOT_COLD_HELP}
+          title={d.state === "unavailable" ? "Active, but the app can't read it right now." : ACTIVE_PAUSED_HELP}
         >
           {label}
         </span>
@@ -361,7 +361,7 @@ export function Overview(props: {
         </p>
       ) : (
         <>
-          <p className="hint" title={HOT_COLD_HELP}>
+          <p className="hint" title={ACTIVE_PAUSED_HELP}>
             {docSummary(data.docs)}
           </p>
           <ul className="overview-docs">

@@ -1,12 +1,13 @@
-import { useCallback, useEffect, useRef, useState, type SyntheticEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type SyntheticEvent } from "react";
 import { api, type Campaign, type Category, type DocumentSummary, type GoogleStatus, type SyncResult, type TabCounts } from "./api.ts";
 import { CampaignSettings } from "./CampaignSettings.tsx";
 import { DocsPanel } from "./DocsPanel.tsx";
-import { DEFAULT_AUTO_SYNC_MINUTES, HOT_COLD_HELP, docStatus, isHot, latest, plural, shortWhen } from "./docStatus.ts";
+import { DEFAULT_AUTO_SYNC_MINUTES, ACTIVE_PAUSED_HELP, docStatus, isActive, latest, plural, shortWhen } from "./docStatus.ts";
 import { EntityDetail } from "./EntityDetail.tsx";
 import { EntityList, type Selection } from "./EntityList.tsx";
 import { GroupDetail } from "./GroupDetail.tsx";
-import { DocIcon, GearIcon } from "./icons.tsx";
+import { DocIcon, GearIcon, PlusIcon } from "./icons.tsx";
+import { shortcutBlocked } from "./keys.ts";
 import { Modal, ModalHeader } from "./Modal.tsx";
 import { Overview } from "./Overview.tsx";
 import { SplitPanes } from "./Splitter.tsx";
@@ -55,6 +56,9 @@ export function App() {
   const [refreshKey, setRefreshKey] = useState(0);
   const [apiStatus, setApiStatus] = useState<"checking" | "ok" | "down">("checking");
   const [error, setError] = useState<string | null>(null);
+  /** What the last undo or redo did. */
+  const [notice, setNotice] = useState<string | null>(null);
+  const undoing = useRef(false);
   const [docsOpen, setDocsOpen] = useState(false);
   const [adding, setAdding] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -98,14 +102,14 @@ export function App() {
 
   // `quiet` syncs (on open and on the timer) don't report problems like a
   // missing Google sign-in; the Sync now button does. Only a manual sync
-  // can include cold (paused) docs.
+  // can include paused docs.
   const sync = useCallback(
-    async (quiet: boolean, includeCold = false) => {
+    async (quiet: boolean, includePaused = false) => {
       if (campaignId === null || syncingRef.current) return;
       syncingRef.current = true;
       setSyncing(true);
       try {
-        const results = await api.syncCampaign(campaignId, includeCold);
+        const results = await api.syncCampaign(campaignId, includePaused);
         setLastCheck({ found: describeSync(results), problem: results.find((r) => r.error)?.error ?? null });
         refresh();
       } catch (err) {
@@ -142,8 +146,8 @@ export function App() {
     };
   }, [campaignId, refreshKey]);
 
-  const hotDocs = (docs ?? []).filter(isHot);
-  const hasHot = hotDocs.length > 0;
+  const activeDocs = (docs ?? []).filter(isActive);
+  const hasActive = activeDocs.length > 0;
 
   // How often this campaign auto-syncs (campaign settings), and when the next one is due.
   const autoSyncMinutes = campaigns.find((c) => c.id === campaignId)?.auto_sync_minutes ?? DEFAULT_AUTO_SYNC_MINUTES;
@@ -151,9 +155,9 @@ export function App() {
   const nextAutoSync = lastSyncAt !== null ? lastSyncAt + autoSyncMs : null;
 
   // Sync once when a campaign opens, then again each interval after the
-  // latest sync finished (so a manual sync restarts the wait), but only while some doc is hot.
+  // latest sync finished (so a manual sync restarts the wait), but only while some doc is active.
   useEffect(() => {
-    if (campaignId === null || !hasHot) return;
+    if (campaignId === null || !hasActive) return;
     if (nextAutoSync === null) {
       // Nothing synced yet since the campaign opened (or the page reloaded).
       // When this finishes, lastSyncAt is set and the next one gets scheduled.
@@ -171,24 +175,24 @@ export function App() {
       window.clearTimeout(timer);
       document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [campaignId, hasHot, sync, nextAutoSync]);
+  }, [campaignId, hasActive, sync, nextAutoSync]);
 
-  // The toolbar's notes: hot and cold counts, when every doc was last in sync,
-  // when the hot ones were (only when that differs), and any problem.
+  // The toolbar's notes: active and paused counts, when every doc was last in sync,
+  // when the active ones were (only when that differs), and any problem.
   const liveDocs = (docs ?? []).filter((d) => d.state !== "removed");
   const status = docStatus(liveDocs);
   const lastUpdated = latest(liveDocs.map((d) => d.last_updated_at));
   const found = lastCheck ? ` The last check found ${lastCheck.found}.` : "";
   const received = ` Last update received: ${lastUpdated ? shortWhen(lastUpdated) : "never"}.`;
-  const autoSync = hasHot
-    ? ` Hot docs auto-sync every ${plural(autoSyncMinutes, "minute")} after the latest sync (set in campaign settings)` +
+  const autoSync = hasActive
+    ? ` Active docs auto-sync every ${plural(autoSyncMinutes, "minute")} after the latest sync (set in campaign settings)` +
       (nextAutoSync ? `; next at ${shortWhen(new Date(nextAutoSync).toISOString())}.` : ".")
-    : " Auto-sync is off while every doc is cold.";
+    : " Auto-sync is off while every doc is paused.";
   const notes: { text: string; title: string }[] = [];
   if (docs !== null) {
     notes.push({
       text: status.countText,
-      title: status.tracked === 0 ? "Add a doc in Docs to start syncing." : HOT_COLD_HELP + autoSync,
+      title: status.tracked === 0 ? "Add a doc in Docs to start syncing." : ACTIVE_PAUSED_HELP + autoSync,
     });
     if (status.tracked > 0) {
       notes.push({
@@ -199,14 +203,14 @@ export function App() {
             : "Not synced yet",
         title:
           (status.allSynced
-            ? "Every doc, hot and cold, was in sync with the app as of then."
+            ? "Every doc, active and paused, was in sync with the app as of then."
             : "Some doc hasn't synced successfully yet.") + found + received + autoSync,
       });
     }
-    if (status.hot > 0 && status.cold > 0) {
+    if (status.active > 0 && status.paused > 0) {
       notes.push({
-        text: status.hotSynced ? `Hot docs in sync as of ${shortWhen(status.hotSynced)}` : "Hot docs not all synced yet",
-        title: "Every hot doc was in sync with the app as of then." + found + autoSync,
+        text: status.activeSynced ? `Active docs in sync as of ${shortWhen(status.activeSynced)}` : "Active docs not all synced yet",
+        title: "Every active doc was in sync with the app as of then." + found + autoSync,
       });
     }
   }
@@ -214,6 +218,70 @@ export function App() {
 
   const campaign = campaigns.find((c) => c.id === campaignId) ?? null;
   const tabLabel = TABS.find((t) => t.id === tab)!.label;
+
+  /** Shows a tab with whatever was last open on it, as clicking the tab does. */
+  const showTab = (category: Category) => {
+    setTab(category);
+    setShowOverview(false);
+  };
+
+  // Left and Right switch between the tabs, wrapping around at either end.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.key !== "ArrowLeft" && e.key !== "ArrowRight") || campaignId === null || shortcutBlocked(e)) return;
+      e.preventDefault();
+      const index = TABS.findIndex((t) => t.id === tab);
+      showTab(TABS[(index + (e.key === "ArrowRight" ? 1 : -1) + TABS.length) % TABS.length]!.id);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [campaignId, tab]);
+
+  // Cmd+Z undoes the campaign's latest edit and Cmd+Shift+Z redoes it (Ctrl on
+  // other systems, where Ctrl+Y also redoes). In a text box the keys keep their
+  // usual meaning, undoing typing, and they wait while a dialog is open.
+  useEffect(() => {
+    const onKey = async (e: KeyboardEvent) => {
+      const key = e.key.toLowerCase();
+      const isUndo = (e.metaKey || e.ctrlKey) && !e.altKey && key === "z";
+      const isRedo = (isUndo && e.shiftKey) || (e.ctrlKey && !e.metaKey && !e.shiftKey && key === "y");
+      if ((!isUndo && !isRedo) || campaignId === null) return;
+      const target = e.target as HTMLElement | null;
+      const typing =
+        target?.isContentEditable ||
+        target?.tagName === "TEXTAREA" ||
+        (target?.tagName === "INPUT" && !["checkbox", "radio", "button", "submit"].includes((target as HTMLInputElement).type));
+      if (typing || document.querySelector('[aria-modal="true"]')) return;
+      e.preventDefault();
+      if (undoing.current) return;
+      undoing.current = true;
+      const redo = isRedo;
+      try {
+        const result = redo ? await api.redo(campaignId) : await api.undo(campaignId);
+        setError(null);
+        setNotice(
+          result.status === "done"
+            ? `${redo ? "Redid" : "Undid"}: ${result.label}`
+            : result.status === "nothing"
+              ? `Nothing to ${redo ? "redo" : "undo"}.`
+              : `Couldn't ${redo ? "redo" : "undo"} "${result.label}": a sync or another change has changed the same entries since, ` +
+                `so it was taken off the ${redo ? "redo" : "undo"} list.`,
+        );
+        if (result.status === "done") {
+          refresh();
+          // If the open entry or group no longer exists (say, an undone "Add"), go back to the overview.
+          if (selected?.kind === "entity") await api.getEntity(selected.id).catch(() => select(null));
+          if (selected?.kind === "group") await api.getGroup(selected.id).catch(() => select(null));
+        }
+      } catch (err) {
+        setError((err as Error).message);
+      } finally {
+        undoing.current = false;
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [campaignId, selected, refresh, select]);
 
   // Opening something switches to its tab, since an entry or group lives in exactly one category.
   const openEntity = (id: number, category: Category) => {
@@ -231,6 +299,18 @@ export function App() {
     setError(null);
   };
 
+  /** A campaign's settings were saved (in campaign settings, or the Docs dialog's auto-sync). */
+  const campaignUpdated = (updated: Campaign) =>
+    setCampaigns((list) =>
+      list
+        .map((c) =>
+          c.id === updated.id
+            ? { ...c, name: updated.name, export_folder: updated.export_folder, auto_sync_minutes: updated.auto_sync_minutes }
+            : c,
+        )
+        .sort((a, b) => a.name.localeCompare(b.name)),
+    );
+
   return (
     <div className="app">
       <header className="toolbar">
@@ -244,7 +324,15 @@ export function App() {
           <div className="campaign-picker">
             <label htmlFor="campaign-select">Campaign</label>
             {/* The menu and its gear form one control, so the settings read as this campaign's. */}
-            <span className="campaign-picker__control">
+            <span
+              className="campaign-picker__control"
+              style={
+                {
+                  // Enough for the open campaign's name (capped at 16 characters), plus the menu's arrow and padding.
+                  "--campaign-menu-min": `calc(${Math.min(campaign?.name.length ?? 8, 16)}ch + 2.75rem)`,
+                } as CSSProperties
+              }
+            >
               <select
                 id="campaign-select"
                 value={campaignId ?? ""}
@@ -276,41 +364,37 @@ export function App() {
         )}
         {campaign && (
           <>
-            <button className="secondary with-icon" onClick={() => setDocsOpen(true)}>
+            <button className="secondary with-icon toolbar-button" onClick={() => setDocsOpen(true)}>
               <DocIcon /> Docs
             </button>
             <SyncButton
               syncing={syncing}
-              hot={status.hot}
-              cold={status.cold}
-              onSync={(includeCold) => sync(false, includeCold)}
+              active={status.active}
+              paused={status.paused}
+              onSync={(includePaused) => sync(false, includePaused)}
             />
-            <button className="secondary" onClick={() => setAdding(true)}>
-              + Add entry
+            <button className="secondary with-icon toolbar-button" onClick={() => setAdding(true)}>
+              <PlusIcon /> Add entry
             </button>
+            {/* The notes sit side by side, separated by dots, and stack when the toolbar
+                runs short of room; only then are they cut short (styles.css). */}
             <span className="sync-notes">
-              {notes.map((note, i) => (
-                <span key={i} className="sync-notes__item">
-                  {i > 0 && (
-                    <span className="sync-notes__sep" aria-hidden>
-                      ·
+              <span className="sync-notes__list">
+                {notes.map((note, i) => (
+                  <span key={i} className="sync-notes__item">
+                    <span className="sync-note" title={note.title}>
+                      {note.text}
                     </span>
-                  )}
-                  <span className="sync-note" title={note.title}>
-                    {note.text}
                   </span>
-                </span>
-              ))}
-              {problem && (
-                <>
-                  <span className="sync-notes__sep" aria-hidden>
-                    ·
+                ))}
+                {problem && (
+                  <span className="sync-notes__item">
+                    <span className="sync-note sync-note--warn" title={`${problem} See Docs for details.`}>
+                      {problem}
+                    </span>
                   </span>
-                  <span className="sync-note sync-note--warn" title={`${problem} See Docs for details.`}>
-                    {problem}
-                  </span>
-                </>
-              )}
+                )}
+              </span>
             </span>
           </>
         )}
@@ -328,6 +412,14 @@ export function App() {
           </button>
         </p>
       )}
+      {notice && (
+        <p className="banner" aria-live="polite">
+          {notice}{" "}
+          <button className="link-button" onClick={() => setNotice(null)}>
+            Dismiss
+          </button>
+        </p>
+      )}
 
       {campaign ? (
         <>
@@ -338,11 +430,8 @@ export function App() {
                 role="tab"
                 aria-selected={tab === t.id}
                 className={tab === t.id ? "tab tab--active" : "tab"}
-                onClick={() => {
-                  // Bring back whatever was last open on that tab.
-                  setTab(t.id);
-                  setShowOverview(false);
-                }}
+                // Bring back whatever was last open on that tab.
+                onClick={() => showTab(t.id)}
               >
                 {t.label}
                 {tabCounts && <span className="tab__count">{tabCounts[t.id].total}</span>}
@@ -375,6 +464,7 @@ export function App() {
               onSearchChange={setSearch}
               onSelect={(id) => select({ kind: "entity", id })}
               onSelectGroup={(id) => select({ kind: "group", id })}
+              onShowOverview={() => setShowOverview(true)}
               onError={setError}
               onChanged={refresh}
             />
@@ -396,7 +486,6 @@ export function App() {
               />
             ) : selected.kind === "group" ? (
               <GroupDetail
-                key={`group-${selected.id}`}
                 groupId={selected.id}
                 refreshKey={refreshKey}
                 onChanged={refresh}
@@ -409,7 +498,6 @@ export function App() {
               />
             ) : (
               <EntityDetail
-                key={`entity-${selected.id}`}
                 entityId={selected.id}
                 refreshKey={refreshKey}
                 onChanged={refresh}
@@ -421,7 +509,7 @@ export function App() {
             }
           />
           {docsOpen && (
-            <DocsPanel campaignId={campaign.id} campaignName={campaign.name} onClose={() => setDocsOpen(false)} onChanged={refresh} />
+            <DocsPanel campaign={campaign} onClose={() => setDocsOpen(false)} onChanged={refresh} onCampaignUpdated={campaignUpdated} />
           )}
           {settingsOpen && (
             <CampaignSettings
@@ -430,17 +518,7 @@ export function App() {
                 setSettingsOpen(false);
                 refresh();
               }}
-              onUpdated={(updated) =>
-                setCampaigns((list) =>
-                  list
-                    .map((c) =>
-                      c.id === updated.id
-                        ? { ...c, name: updated.name, export_folder: updated.export_folder, auto_sync_minutes: updated.auto_sync_minutes }
-                        : c,
-                    )
-                    .sort((a, b) => a.name.localeCompare(b.name)),
-                )
-              }
+              onUpdated={campaignUpdated}
               onDeleted={(deletedId) => {
                 setSettingsOpen(false);
                 const rest = campaigns.filter((c) => c.id !== deletedId);

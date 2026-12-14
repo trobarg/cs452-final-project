@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, type Category, type GroupDetail as GroupDetailData } from "./api.ts";
 import { EntityPicker } from "./EntityPicker.tsx";
 import { CheckIcon, GroupIcon, LinkIcon, TrashIcon, XIcon } from "./icons.tsx";
@@ -30,10 +30,28 @@ export function GroupDetail(props: {
   // Description text being edited, per version. A version with no entry here shows its starting text.
   const [drafts, setDrafts] = useState<Record<number, string>>({});
 
+  // As in EntityDetail: moving to another group keeps this view and swaps its
+  // content once the next group has loaded, instead of rebuilding it.
+  const wanted = useRef(props.groupId);
+  wanted.current = props.groupId;
+  const sectionRef = useRef<HTMLElement>(null);
+
   const show = (detail: GroupDetailData) => {
+    // A change finishing after the list moved on to another group.
+    if (detail.id !== wanted.current) return;
+    if (group?.id !== detail.id) {
+      setDrafts({});
+      setLinking(false);
+      setCoverPickedGroup(true);
+    }
     setGroup(detail);
     setLabel(detail.label);
   };
+
+  // A newly shown group starts at the top.
+  useEffect(() => {
+    sectionRef.current?.scrollTo(0, 0);
+  }, [group?.id]);
 
   useEffect(() => {
     let cancelled = false;
@@ -99,7 +117,7 @@ export function GroupDetail(props: {
   };
 
   return (
-    <section className="entity-detail" aria-label="Group details">
+    <section className="entity-detail" aria-label="Group details" ref={sectionRef} aria-busy={group.id !== props.groupId}>
       {error && (
         <p className="banner banner--error" role="alert">
           {error}

@@ -117,6 +117,22 @@ describe("EntityService", () => {
     assert.throws(() => service.update(id, { name: "   " }), /can't be blank/);
   });
 
+  test("marking many entries reviewed changes only new ones in this campaign", () => {
+    const fresh = entity("portrait", "Khorda Bloodfist", { mentionIn: 0 });
+    const alsoNew = entity("scene", "Adoras", { mentionIn: 1 });
+    const dismissed = entity("portrait", "Background Guard", { status: "dismissed" });
+    const otherCampaign = insertId("INSERT INTO campaign (name) VALUES ('Other')");
+    const elsewhere = insertId("INSERT INTO entity (campaign_id, category, name, origin) VALUES (?, 'portrait', 'Stranger', 'extracted')", otherCampaign);
+
+    assert.deepEqual(service.markReviewed(campaignId, [fresh, alsoNew, dismissed, elsewhere]), { updated: 2 });
+    const status = (id: number) => db.prepare("SELECT status FROM entity WHERE id = ?").pluck().get(id);
+    assert.equal(status(fresh), "active");
+    assert.equal(status(alsoNew), "active");
+    assert.equal(status(dismissed), "dismissed");
+    assert.equal(status(elsewhere), "new");
+    assert.deepEqual(service.markReviewed(campaignId, [fresh]), { updated: 0 });
+  });
+
   test("recategorizing works for a free entry and explains why it can't for grouped or linked ones", () => {
     const angie = entity("creature", "Angie the Annis Hag", { mentionIn: 0 });
     assert.equal(service.update(angie, { category: "portrait" }).category, "portrait");

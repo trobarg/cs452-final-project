@@ -1,8 +1,8 @@
-// Hot and cold docs, in the UI's words. Every doc a campaign has a link to is
-// tracked. A hot doc is auto-synced (stored state active, or unavailable while
-// access is lost); a cold doc has auto-sync paused (stored state paused).
+// Active and paused docs. Every doc a campaign has a link to is tracked. An
+// active doc is auto-synced (stored state active, or unavailable while access
+// is lost); a paused doc is skipped by auto-sync (stored state paused).
 
-/** How often an open app auto-syncs the hot docs, unless the campaign's settings say otherwise. */
+/** How often an open app auto-syncs the active docs, unless the campaign's settings say otherwise. */
 export const DEFAULT_AUTO_SYNC_MINUTES = 5;
 
 interface DocLike {
@@ -10,8 +10,8 @@ interface DocLike {
   last_synced_at: string | null;
 }
 
-export const isHot = (doc: DocLike) => doc.state === "active" || doc.state === "unavailable";
-export const isCold = (doc: DocLike) => doc.state === "paused";
+export const isActive = (doc: DocLike) => doc.state === "active" || doc.state === "unavailable";
+export const isPaused = (doc: DocLike) => doc.state === "paused";
 
 /** A time, with the date only when it isn't today. */
 export function shortWhen(iso: string): string {
@@ -29,32 +29,32 @@ export const oldest = (values: (string | null)[]) => (values.includes(null) ? nu
 
 export const latest = (values: (string | null)[]) => values.filter((v): v is string => v !== null).sort().at(-1) ?? null;
 
-/** The campaign's docs at a glance: how many are hot and cold, and when each set was last all in sync. */
+/** The campaign's docs at a glance: how many are active and paused, and when each set was last all in sync. */
 export function docStatus(docs: DocLike[]) {
   const tracked = docs.filter((d) => d.state !== "removed");
-  const hot = tracked.filter(isHot);
-  const cold = tracked.filter(isCold);
+  const active = tracked.filter(isActive);
+  const paused = tracked.filter(isPaused);
   return {
     tracked: tracked.length,
-    hot: hot.length,
-    cold: cold.length,
-    /** When every doc, hot and cold, was last in sync; null if some doc never synced. */
+    active: active.length,
+    paused: paused.length,
+    /** When every doc, active and paused, was last in sync; null if some doc never synced. */
     allSynced: oldest(tracked.map((d) => d.last_synced_at)),
-    /** The same for the hot docs alone; only differs from allSynced when some docs are cold. */
-    hotSynced: oldest(hot.map((d) => d.last_synced_at)),
-    /** "3 docs, all hot", "2 hot, 1 cold", "All 2 docs cold"… */
+    /** The same for the active docs alone; only differs from allSynced when some docs are paused. */
+    activeSynced: oldest(active.map((d) => d.last_synced_at)),
+    /** "3 docs, all active", "2 active, 1 paused", "All 2 docs paused"… */
     countText:
       tracked.length === 0
         ? "No docs yet"
-        : cold.length === 0
-          ? tracked.length === 1 ? "1 doc, hot" : `${tracked.length} docs, all hot`
-          : hot.length === 0
-            ? tracked.length === 1 ? "1 doc, cold" : `All ${tracked.length} docs cold`
-            : `${hot.length} hot, ${cold.length} cold`,
+        : paused.length === 0
+          ? tracked.length === 1 ? "1 doc, active" : `${tracked.length} docs, all active`
+          : active.length === 0
+            ? tracked.length === 1 ? "1 doc, paused" : `All ${tracked.length} docs paused`
+            : `${active.length} active, ${paused.length} paused`,
   };
 }
 
-/** What hot and cold mean, for tooltips. */
-export const HOT_COLD_HELP =
-  "Hot docs are auto-synced while the app is open. Cold docs have auto-sync paused; " +
+/** What active and paused mean, for tooltips. */
+export const ACTIVE_PAUSED_HELP =
+  "Active docs are auto-synced while the app is open. Paused docs are skipped by auto-sync; " +
   "they only sync through Sync now ▾ → Sync all docs, or when auto-sync is resumed in Docs.";

@@ -7,6 +7,8 @@ import { registerDocumentRoutes } from "./routes/documents.ts";
 import { registerEntityRoutes } from "./routes/entities.ts";
 import { registerImageRoutes } from "./routes/images.ts";
 import { registerCampaignRoutes } from "./routes/campaigns.ts";
+import { registerUndoRoutes } from "./routes/undo.ts";
+import { UndoService } from "./undo/undo.ts";
 import { FoundryExportService } from "./export/foundry.ts";
 import type { ImageService } from "./images/images.ts";
 import type { SyncService } from "./sync/sync.ts";
@@ -15,7 +17,7 @@ export interface Campaign {
   id: number;
   name: string;
   export_folder: string | null;
-  /** How often an open app auto-syncs the campaign's hot docs. */
+  /** How often an open app auto-syncs the campaign's active docs. */
   auto_sync_minutes: number;
   created_at: string;
 }
@@ -48,8 +50,10 @@ export function buildApp(
   });
 
   if (options.sync) registerDocumentRoutes(app, options.sync);
-  registerEntityRoutes(app, new EntityService(db));
-  if (options.images) registerImageRoutes(app, options.images);
+  const undo = new UndoService(db);
+  registerEntityRoutes(app, new EntityService(db), undo);
+  if (options.images) registerImageRoutes(app, options.images, undo);
+  registerUndoRoutes(app, undo);
   registerCampaignRoutes(app, db, { exporter: new FoundryExportService(db, options.dataDir ?? ""), images: options.images });
 
   app.get("/api/health", async () => ({

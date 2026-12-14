@@ -135,13 +135,16 @@ export class ImageService {
 
   /**
    * Runs an image search for an entry. Without `queries`, Claude writes them
-   * from the description (or the doc's notes). The search is saved with the
-   * description and queries it used.
+   * from the description (or the doc's notes). `description` is the text in
+   * the description box when the search started, saved or not; without it
+   * (batch search), the saved description is used. The search is saved with
+   * the description and queries it actually used.
    */
-  async search(entityId: number, options: { queries?: string[] } = {}): Promise<SearchResult> {
+  async search(entityId: number, options: { queries?: string[]; description?: string } = {}): Promise<SearchResult> {
     if (!this.searchEnabled) throw conflict("Image search isn't set up: add BRAVE_API_KEY to .env and restart the app.");
     const entity = this.requireEntity(entityId);
-    const description = entity.description || this.docNotes(entityId).join("; ");
+    const written = options.description !== undefined ? options.description.trim() : entity.description;
+    const description = written || this.docNotes(entityId).join("; ");
 
     let queries = (options.queries ?? []).map((q) => q.trim()).filter(Boolean).slice(0, 5);
     if (queries.length === 0) {

@@ -1,6 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { ENTITY_VIEWS, type EntityChanges, type EntityService, type EntityView } from "../entities/entities.ts";
 import { CATEGORIES, type Category } from "../extract/schema.ts";
+import type { UndoService } from "../undo/undo.ts";
 
 const idParam = (name: string) => ({
   type: "object",
@@ -8,8 +9,26 @@ const idParam = (name: string) => ({
   properties: { [name]: { type: "integer", minimum: 1 } },
 });
 
-/** Browsing and editing entities. */
-export function registerEntityRoutes(app: FastifyInstance, entities: EntityService) {
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+/** Browsing and editing entities. Every edit is one undoable step (undo.ts). */
+export function registerEntityRoutes(app: FastifyInstance, entities: EntityService, undo: UndoService) {
+  /**
+   * Runs an edit as an undoable step in the campaign. When the campaign can't
+   * be found (the entry or group doesn't exist), the edit runs as is and
+   * reports its own "not found" error.
+   */
+  const step = <T>(campaignId: number | undefined, label: string | ((result: T) => string), action: () => T): T =>
+    campaignId === undefined ? action() : undo.record(campaignId, label, action);
+  const entityStep = <T>(entityId: number, label: (name: string) => string | ((result: T) => string), action: () => T): T => {
+    const e = undo.entity(entityId);
+    return step(e?.campaign_id, e ? label(e.name) : "", action);
+  };
+  const groupStep = <T>(groupId: number, label: (name: string) => string, action: () => T): T => {
+    const g = undo.group(groupId);
+    return step(g?.campaign_id, g ? label(g.label) : "", action);
+  };
+
   app.get<{ Params: { campaignId: number } }>(
     "/api/campaigns/:campaignId/overview",
     { schema: { params: idParam("campaignId") } },
@@ -59,8 +78,13 @@ export function registerEntityRoutes(app: FastifyInstance, entities: EntityServi
         },
       },
     },
-    async (request) =>
-      entities.importDescriptions(request.params.campaignId, request.body.csv, { apply: request.query.apply === true }),
+    async (request) => {
+      const run = () => entities.importDescriptions(request.params.campaignId, request.body.csv, { apply: request.query.apply === true });
+      // Only applying changes anything; a preview isn't a step.
+      return request.query.apply === true
+        ? step(request.params.campaignId, (report) => `Import descriptions (${plural(report.updated.length, "entry")} updated)`, run)
+        : run();
+    },
   );
 
   // `q` is optional search text; with it, each category also reports how many entries match.
@@ -119,7 +143,12 @@ export function registerEntityRoutes(app: FastifyInstance, entities: EntityServi
         },
       },
     },
-    async (request) => entities.update(request.params.entityId, request.body),
+    async (request) => {
+      const status = undo.entity(request.params.entityId)?.status ?? "";
+      return entityStep(request.params.entityId, (name) => editLabel(name, status, request.body), () =>
+        entities.update(request.params.entityId, request.body),
+      );
+    },
   );
 
   app.get<{ Params: { campaignId: number }; Querystring: { q: string } }>(
@@ -133,10 +162,33 @@ export function registerEntityRoutes(app: FastifyInstance, entities: EntityServi
     async (request) => entities.search(request.params.campaignId, request.query.q),
   );
 
+  // Marks the given entries reviewed in one step; only new ones change.
+  app.post<{ Params: { campaignId: number }; Body: { entityIds: number[] } }>(
+    "/api/campaigns/:campaignId/mark-reviewed",
+    {
+      schema: {
+        params: idParam("campaignId"),
+        body: {
+          type: "object",
+          required: ["entityIds"],
+          additionalProperties: false,
+          properties: { entityIds: { type: "array", maxItems: 5000, items: { type: "integer", minimum: 1 } } },
+        },
+      },
+    },
+    async (request) =>
+      step(
+        request.params.campaignId,
+        (result) => `Mark ${plural(result.updated, "entry")} reviewed`,
+        () => entities.markReviewed(request.params.campaignId, request.body.entityIds),
+      ),
+  );
+
   app.post<{ Params: { entityId: number } }>(
     "/api/entities/:entityId/not-duplicate",
     { schema: { params: idParam("entityId") } },
-    async (request) => entities.clearDuplicateFlag(request.params.entityId),
+    async (request) =>
+      entityStep(request.params.entityId, (name) => `Mark "${name}" as not a duplicate`, () => entities.clearDuplicateFlag(request.params.entityId)),
   );
 
   // Merges this entity INTO the target, which survives.
@@ -153,7 +205,12 @@ export function registerEntityRoutes(app: FastifyInstance, entities: EntityServi
         },
       },
     },
-    async (request) => entities.merge(request.params.entityId, request.body.targetId),
+    async (request) => {
+      const target = undo.entity(request.body.targetId)?.name ?? "another entry";
+      return entityStep(request.params.entityId, (name) => `Merge "${name}" into "${target}"`, () =>
+        entities.merge(request.params.entityId, request.body.targetId),
+      );
+    },
   );
 
   app.post<{
@@ -181,7 +238,9 @@ export function registerEntityRoutes(app: FastifyInstance, entities: EntityServi
     async (request) => {
       const { mentionIds, newName, category, targetId } = request.body;
       const target = targetId !== undefined ? { entityId: targetId } : { newName: newName!, category };
-      return entities.moveMentions(request.params.entityId, mentionIds, target);
+      return entityStep(request.params.entityId, (name) => `Move ${plural(mentionIds.length, "mention")} out of "${name}"`, () =>
+        entities.moveMentions(request.params.entityId, mentionIds, target),
+      );
     },
   );
 
@@ -203,7 +262,10 @@ export function registerEntityRoutes(app: FastifyInstance, entities: EntityServi
         },
       },
     },
-    async (request, reply) => reply.code(201).send(entities.create(request.params.campaignId, request.body)),
+    async (request, reply) =>
+      reply
+        .code(201)
+        .send(step(request.params.campaignId, `Add "${request.body.name.trim()}"`, () => entities.create(request.params.campaignId, request.body))),
   );
 
   app.delete<{ Params: { entityId: number } }>(
@@ -230,33 +292,40 @@ export function registerEntityRoutes(app: FastifyInstance, entities: EntityServi
         },
       },
     },
-    async (request) => entities.groupWith(request.params.entityId, request.body.otherId),
+    async (request) => {
+      const other = undo.entity(request.body.otherId)?.name ?? "another entry";
+      return entityStep(request.params.entityId, (name) => `Group "${name}" with "${other}"`, () =>
+        entities.groupWith(request.params.entityId, request.body.otherId),
+      );
+    },
   );
 
   app.post<{ Params: { entityId: number } }>(
     "/api/entities/:entityId/ungroup",
     { schema: { params: idParam("entityId") } },
-    async (request) => entities.ungroup(request.params.entityId),
+    async (request) =>
+      entityStep(request.params.entityId, (name) => `Take "${name}" out of its group`, () => entities.ungroup(request.params.entityId)),
   );
 
   // Accepting a suggestion from sync: the entry stays in its group, the group stays, the link stays.
   app.post<{ Params: { entityId: number } }>(
     "/api/entities/:entityId/keep-group",
     { schema: { params: idParam("entityId") } },
-    async (request) => entities.keepGroupMembership(request.params.entityId),
+    async (request) =>
+      entityStep(request.params.entityId, (name) => `Keep "${name}" in its group`, () => entities.keepGroupMembership(request.params.entityId)),
   );
 
   app.post<{ Params: { groupId: number } }>(
     "/api/groups/:groupId/keep",
     { schema: { params: idParam("groupId") } },
-    async (request) => entities.keepGroup(request.params.groupId),
+    async (request) => groupStep(request.params.groupId, (label) => `Keep the group "${label}"`, () => entities.keepGroup(request.params.groupId)),
   );
 
   app.post<{ Params: { linkId: number } }>(
     "/api/links/:linkId/keep",
     { schema: { params: idParam("linkId") } },
     async (request, reply) => {
-      entities.keepLink(request.params.linkId);
+      step(undo.linkCampaign(request.params.linkId), "Keep a scene and battlemap link", () => entities.keepLink(request.params.linkId));
       return reply.code(204).send();
     },
   );
@@ -277,7 +346,12 @@ export function registerEntityRoutes(app: FastifyInstance, entities: EntityServi
         },
       },
     },
-    async (request) => entities.updateGroup(request.params.groupId, request.body),
+    async (request) =>
+      groupStep(
+        request.params.groupId,
+        (label) => (request.body.label !== undefined ? `Rename the group "${label}"` : `Change the category of the group "${label}"`),
+        () => entities.updateGroup(request.params.groupId, request.body),
+      ),
   );
 
   // --- scene <-> battlemap links ---------------------------------------------
@@ -299,14 +373,19 @@ export function registerEntityRoutes(app: FastifyInstance, entities: EntityServi
         },
       },
     },
-    async (request, reply) => reply.code(201).send({ id: entities.link(request.body) }),
+    async (request, reply) => {
+      const scene = undo.entity(request.body.sceneId);
+      const battlemap = undo.entity(request.body.battlemapId)?.name ?? "a battlemap";
+      const id = step(scene?.campaign_id, `Link "${scene?.name}" and "${battlemap}"`, () => entities.link(request.body));
+      return reply.code(201).send({ id });
+    },
   );
 
   app.delete<{ Params: { linkId: number } }>(
     "/api/links/:linkId",
     { schema: { params: idParam("linkId") } },
     async (request, reply) => {
-      entities.unlink(request.params.linkId);
+      step(undo.linkCampaign(request.params.linkId), "Unlink a scene and battlemap", () => entities.unlink(request.params.linkId));
       return reply.code(204).send();
     },
   );
@@ -335,14 +414,21 @@ export function registerEntityRoutes(app: FastifyInstance, entities: EntityServi
         },
       },
     },
-    async (request, reply) => reply.code(201).send(entities.createGroup(request.params.campaignId, request.body)),
+    async (request, reply) =>
+      reply
+        .code(201)
+        .send(
+          step(request.params.campaignId, `Create the group "${request.body.label.trim()}"`, () =>
+            entities.createGroup(request.params.campaignId, request.body),
+          ),
+        ),
   );
 
   app.delete<{ Params: { groupId: number } }>(
     "/api/groups/:groupId",
     { schema: { params: idParam("groupId") } },
     async (request, reply) => {
-      entities.deleteGroup(request.params.groupId);
+      groupStep(request.params.groupId, (label) => `Delete the group "${label}"`, () => entities.deleteGroup(request.params.groupId));
       return reply.code(204).send();
     },
   );
@@ -360,7 +446,12 @@ export function registerEntityRoutes(app: FastifyInstance, entities: EntityServi
         },
       },
     },
-    async (request) => entities.addToGroup(request.params.groupId, request.body.entityId),
+    async (request) => {
+      const name = undo.entity(request.body.entityId)?.name ?? "an entry";
+      return groupStep(request.params.groupId, (label) => `Add "${name}" to the group "${label}"`, () =>
+        entities.addToGroup(request.params.groupId, request.body.entityId),
+      );
+    },
   );
 
   // --- names and mentions ----------------------------------------------------
@@ -375,14 +466,20 @@ export function registerEntityRoutes(app: FastifyInstance, entities: EntityServi
   app.post<{ Params: { entityId: number }; Body: { alias: string } }>(
     "/api/entities/:entityId/aliases",
     { schema: { params: idParam("entityId"), body: aliasBody } },
-    async (request) => entities.addAlias(request.params.entityId, request.body.alias),
+    async (request) =>
+      entityStep(request.params.entityId, (name) => `Add the name "${request.body.alias.trim()}" to "${name}"`, () =>
+        entities.addAlias(request.params.entityId, request.body.alias),
+      ),
   );
 
   // The name travels in the body, since names can contain characters that are awkward in a URL.
   app.post<{ Params: { entityId: number }; Body: { alias: string } }>(
     "/api/entities/:entityId/aliases/remove",
     { schema: { params: idParam("entityId"), body: aliasBody } },
-    async (request) => entities.removeAlias(request.params.entityId, request.body.alias),
+    async (request) =>
+      entityStep(request.params.entityId, (name) => `Remove the name "${request.body.alias}" from "${name}"`, () =>
+        entities.removeAlias(request.params.entityId, request.body.alias),
+      ),
   );
 
   app.post<{ Params: { entityId: number }; Body: { mentionIds: number[] } }>(
@@ -398,6 +495,20 @@ export function registerEntityRoutes(app: FastifyInstance, entities: EntityServi
         },
       },
     },
-    async (request) => entities.removeMentions(request.params.entityId, request.body.mentionIds),
+    async (request) =>
+      entityStep(request.params.entityId, (name) => `Remove ${plural(request.body.mentionIds.length, "mention")} from "${name}"`, () =>
+        entities.removeMentions(request.params.entityId, request.body.mentionIds),
+      ),
   );
+}
+
+/** A short description of an entry edit, for the undo list. */
+function editLabel(name: string, status: string, changes: EntityChanges): string {
+  const parts = Object.keys(changes);
+  if (parts.length > 1) return `Edit "${name}"`;
+  if (changes.name !== undefined) return `Rename "${name}" to "${changes.name.trim()}"`;
+  if (changes.description !== undefined) return `Edit the description of "${name}"`;
+  if (changes.category !== undefined) return `Make "${name}" a ${changes.category}`;
+  if (changes.status === "dismissed") return `Dismiss "${name}"`;
+  return status === "dismissed" ? `Restore "${name}"` : `Mark "${name}" reviewed`;
 }

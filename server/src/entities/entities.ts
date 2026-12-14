@@ -472,6 +472,22 @@ export class EntityService {
   }
 
   /** "These aren't the same thing": clears the possible-duplicate hint. */
+  /**
+   * Marks many new entries reviewed at once (the list's quick acknowledgement).
+   * Only entries in this campaign that are still new change; dismissed and
+   * already reviewed ones are left alone. Returns how many changed.
+   */
+  markReviewed(campaignId: number, entityIds: number[]): { updated: number } {
+    this.requireCampaign(campaignId);
+    const updated = this.db
+      .prepare(
+        `UPDATE entity SET status = 'active'
+          WHERE campaign_id = ? AND status = 'new' AND id IN (SELECT value FROM json_each(?))`,
+      )
+      .run(campaignId, JSON.stringify(entityIds)).changes;
+    return { updated };
+  }
+
   clearDuplicateFlag(entityId: number): EntityDetail {
     this.requireEntity(entityId);
     this.db.prepare("UPDATE entity SET possible_duplicate_of = NULL WHERE id = ?").run(entityId);

@@ -1,12 +1,21 @@
 export type Category = "portrait" | "creature" | "scene" | "battlemap" | "item";
 export type EntityStatus = "new" | "active" | "dismissed";
+
+/** The outcome of Cmd+Z or Cmd+Shift+Z (server/src/undo/undo.ts). */
+export interface UndoResult {
+  /** done; nothing (the list was empty); stale (changed since, so it was dropped). */
+  status: "done" | "nothing" | "stale";
+  label: string | null;
+  canUndo: string | null;
+  canRedo: string | null;
+}
 export type EntityView = "default" | "orphaned" | "dismissed" | "all";
 
 export interface Campaign {
   id: number;
   name: string;
   export_folder: string | null;
-  /** How often an open app auto-syncs the campaign's hot docs. */
+  /** How often an open app auto-syncs the campaign's active docs. */
   auto_sync_minutes: number;
   created_at: string;
 }
@@ -336,9 +345,18 @@ export const api = {
     post<EntityDetail>(`/api/entities/${entityId}/remove-mentions`, { mentionIds }),
 
   entityImages: (entityId: number) => request<EntityImages>(`/api/entities/${entityId}/images`),
-  /** Without queries, the server has Claude write them from the description. */
-  imageSearch: (entityId: number, queries?: string[]) =>
-    post<ImageSearchRun>(`/api/entities/${entityId}/image-search`, queries ? { queries } : {}),
+  /**
+   * Without queries, the server has Claude write them from the description:
+   * `description` is the text in the description box, whether or not it's saved.
+   */
+  imageSearch: (entityId: number, description: string, queries?: string[]) =>
+    post<ImageSearchRun>(`/api/entities/${entityId}/image-search`, queries ? { description, queries } : { description }),
+  /** Undo and redo of edits in the campaign (the server keeps the history). */
+  undo: (campaignId: number) => post<UndoResult>(`/api/campaigns/${campaignId}/undo`),
+  redo: (campaignId: number) => post<UndoResult>(`/api/campaigns/${campaignId}/redo`),
+  /** Marks the given entries reviewed; only ones that are still new change. */
+  markReviewed: (campaignId: number, entityIds: number[]) =>
+    post<{ updated: number }>(`/api/campaigns/${campaignId}/mark-reviewed`, { entityIds }),
   keepCandidate: (candidateId: number) =>
     post<{ image: KeptImage; usedPreview: boolean }>(`/api/candidates/${candidateId}/keep`),
   decideCandidate: (candidateId: number, decision: "rejected" | "pending") =>
@@ -367,11 +385,11 @@ export const api = {
   listDocuments: (campaignId: number) => request<DocumentSummary[]>(`/api/campaigns/${campaignId}/documents`),
   addDocument: (campaignId: number, url: string) =>
     post<{ document: DocumentSummary; sync: SyncResult }>(`/api/campaigns/${campaignId}/documents`, { url }),
-  /** Syncs the hot docs; with `includeCold`, the cold (paused) ones too, which stay cold. */
-  syncCampaign: (campaignId: number, includeCold = false) =>
-    post<SyncResult[]>(`/api/campaigns/${campaignId}/sync`, { includePaused: includeCold }),
+  /** Syncs the active docs; with `includePaused`, the paused ones too, which stay paused. */
+  syncCampaign: (campaignId: number, includePaused = false) =>
+    post<SyncResult[]>(`/api/campaigns/${campaignId}/sync`, { includePaused }),
   pauseDocument: (documentId: number) => post<DocumentSummary>(`/api/documents/${documentId}/pause`),
-  /** Resumes auto-sync (the doc turns hot) and syncs it right away. */
+  /** Resumes auto-sync (the doc turns active) and syncs it right away. */
   resumeDocument: (documentId: number) =>
     post<{ document: DocumentSummary; sync: SyncResult }>(`/api/documents/${documentId}/resume`),
   removeDocument: (documentId: number, deleteUntouched: boolean) =>

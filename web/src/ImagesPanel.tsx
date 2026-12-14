@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, type EntityImages, type ImageCandidate } from "./api.ts";
 import { Lightbox, type LightboxItem } from "./Lightbox.tsx";
 
@@ -14,8 +14,12 @@ function host(url: string | null): string {
 /** Kept images and image search for one entry. */
 export function ImagesPanel(props: {
   entityId: number;
-  /** The text searches start from: the saved description, or the doc's notes. */
-  searchBasis: string;
+  /** The text in the description box, saved or not: searches are based on it. */
+  description: string;
+  /** Whether that text differs from the saved description. */
+  unsaved: boolean;
+  /** The doc's appearance notes, which searches fall back on when the box is empty. */
+  notes: string;
   refreshKey: number;
   onChanged: () => void;
 }) {
@@ -30,8 +34,17 @@ export function ImagesPanel(props: {
   // Which grid the full-size preview is stepping through, and where.
   const [preview, setPreview] = useState<{ grid: "kept" | "results"; index: number } | null>(null);
 
-  const load = async () => {
-    const next = await api.entityImages(props.entityId);
+  // The panel stays up when the list moves to another entry (EntityDetail), so
+  // anything that finishes after that must not touch the new entry's view.
+  const current = useRef(props.entityId);
+  current.current = props.entityId;
+  const shownFor = useRef<number | null>(null);
+  const stillHere = (entityId: number) => current.current === entityId;
+
+  /** Reloads this entry's images; null if the list has moved on meanwhile. */
+  const load = async (entityId = props.entityId) => {
+    const next = await api.entityImages(entityId);
+    if (!stillHere(entityId)) return null;
     setData(next);
     return next;
   };
@@ -42,6 +55,15 @@ export function ImagesPanel(props: {
       .entityImages(props.entityId)
       .then((next) => {
         if (cancelled) return;
+        if (shownFor.current !== props.entityId) {
+          // Another entry: clear what belonged to the previous one.
+          shownFor.current = props.entityId;
+          setError(null);
+          setNotice(null);
+          setShowRejected(false);
+          setPreview(null);
+          setWorking(new Set());
+        }
         setData(next);
         setSearchIndex(0);
         setQueries(next.searches[0]?.queries ?? []);
@@ -53,38 +75,42 @@ export function ImagesPanel(props: {
   }, [props.entityId, props.refreshKey]);
 
   async function search(typed?: string[]) {
+    const entityId = props.entityId;
     setBusy(typed ? "Searching…" : "Writing search queries and searching…");
     setError(null);
     setNotice(null);
     try {
-      const run = await api.imageSearch(props.entityId, typed);
-      await load();
+      const run = await api.imageSearch(entityId, props.description, typed);
+      if (!(await load(entityId))) return;
       setSearchIndex(0);
       setQueries(run.queries);
       if (run.warnings?.length) setNotice(`Some sources had trouble: ${run.warnings.join(" ")}`);
       if (run.candidates.length === 0) setNotice("No images found. Try editing the queries or the description.");
     } catch (err) {
-      setError((err as Error).message);
+      if (stillHere(entityId)) setError((err as Error).message);
     } finally {
       setBusy(null);
     }
   }
 
   async function onCandidate(candidate: ImageCandidate, action: "keep" | "reject" | "undo") {
+    const entityId = props.entityId;
     setWorking((w) => new Set(w).add(candidate.id));
     setError(null);
     setNotice(null);
     try {
       if (action === "keep") {
         const { usedPreview } = await api.keepCandidate(candidate.id);
-        if (usedPreview) setNotice("That site blocked downloading the original, so the search engine's preview copy was kept instead.");
         props.onChanged();
+        if (usedPreview && stillHere(entityId)) {
+          setNotice("That site blocked downloading the original, so the search engine's preview copy was kept instead.");
+        }
       } else {
         await api.decideCandidate(candidate.id, action === "reject" ? "rejected" : "pending");
       }
-      await load();
+      await load(entityId);
     } catch (err) {
-      setError((err as Error).message);
+      if (stillHere(entityId)) setError((err as Error).message);
     } finally {
       setWorking((w) => {
         const next = new Set(w);
@@ -95,15 +121,17 @@ export function ImagesPanel(props: {
   }
 
   async function removeImage(imageId: number) {
+    const entityId = props.entityId;
     setError(null);
     try {
       await api.deleteImage(imageId);
-      const next = await load();
       props.onChanged();
+      const next = await load(entityId);
+      if (!next) return;
       // Step back if the preview was showing the last kept image.
       setPreview((p) => (p?.grid === "kept" ? (next.images.length ? { grid: "kept", index: Math.min(p.index, next.images.length - 1) } : null) : p));
     } catch (err) {
-      setError((err as Error).message);
+      if (stillHere(entityId)) setError((err as Error).message);
     }
   }
 
@@ -111,16 +139,17 @@ export function ImagesPanel(props: {
     setBusy("Exporting…");
     setError(null);
     setNotice(null);
+    const entityId = props.entityId;
     try {
-      const result = await api.exportEntity(props.entityId);
-      await load();
+      const result = await api.exportEntity(entityId);
+      if (!(await load(entityId))) return;
       setNotice(
         result.failed.length
           ? `Export problem: ${result.failed[0]!.error}`
           : `Exported to Foundry: ${result.copied} copied, ${result.unchanged} already up to date.`,
       );
     } catch (err) {
-      setError((err as Error).message);
+      if (stillHere(entityId)) setError((err as Error).message);
     } finally {
       setBusy(null);
     }
@@ -197,7 +226,7 @@ export function ImagesPanel(props: {
                 <img src={api.imageFileUrl(image.id)} alt="Kept image" loading="lazy" />
               </button>
               <div className="image-tile__bar">
-                <span className="image-tile__meta">{image.width && image.height ? `${image.width}×${image.height}` : "kept"}</span>
+                <span className="image-tile__size">{image.width && image.height ? `${image.width}×${image.height}` : "kept"}</span>
                 <button className="link-button" onClick={() => removeImage(image.id)}>
                   Remove
                 </button>
@@ -227,7 +256,11 @@ export function ImagesPanel(props: {
         <button disabled={!!busy} onClick={() => search()}>
           {busy ?? (data.searches.length ? "New search from the description" : "Find images")}
         </button>
-        {!props.searchBasis && <span className="hint">No description yet: queries will come from the name and the doc's mentions.</span>}
+        {!props.description.trim() && !props.notes ? (
+          <span className="hint">No description yet: queries will come from the name and the doc's mentions.</span>
+        ) : props.unsaved && props.description.trim() ? (
+          <span className="hint">Searches use the text in the box, even though it isn't saved.</span>
+        ) : null}
       </div>
 
       {run && (
@@ -297,15 +330,18 @@ export function ImagesPanel(props: {
                     {/* Thumbnails load straight from the search engine; nothing is stored until you keep one. */}
                     <img src={c.thumbnail_url ?? c.image_url} alt={c.title ?? ""} loading="lazy" referrerPolicy="no-referrer" />
                   </button>
+                  {/* A long site name is cut short, but the size always shows in full. */}
                   <div className="image-tile__meta">
-                    {c.page_url ? (
-                      <a href={c.page_url} target="_blank" rel="noreferrer" title={c.title ?? "Open the page this image came from"}>
-                        {host(c.page_url)} ↗
-                      </a>
-                    ) : (
-                      host(c.image_url)
-                    )}
-                    {c.width && c.height ? ` · ${c.width}×${c.height}` : ""}
+                    <span className="image-tile__source">
+                      {c.page_url ? (
+                        <a href={c.page_url} target="_blank" rel="noreferrer" title={c.title ?? "Open the page this image came from"}>
+                          {host(c.page_url)} ↗
+                        </a>
+                      ) : (
+                        host(c.image_url)
+                      )}
+                    </span>
+                    {c.width && c.height ? <span className="image-tile__size">· {c.width}×{c.height}</span> : null}
                   </div>
                   <div className="image-tile__bar">{candidateActions(c)}</div>
                 </li>

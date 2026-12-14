@@ -1,8 +1,9 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { api, type Category, type EntityChanges, type EntityDetail as EntityDetailData, type MentionDetail } from "./api.ts";
 import { EntityPicker } from "./EntityPicker.tsx";
 import { ImagesPanel } from "./ImagesPanel.tsx";
 import { CheckIcon, DismissIcon, GroupIcon, LinkIcon, MergeIcon, RestoreIcon, ReviewedIcon, TrashIcon, XIcon } from "./icons.tsx";
+import { shortcutBlocked } from "./keys.ts";
 
 const CATEGORY_LABELS: Record<Category, string> = {
   portrait: "Portrait",
@@ -62,6 +63,13 @@ export function EntityDetail(props: {
   const [merging, setMerging] = useState(false);
   const [picked, setPicked] = useState<Set<number>>(new Set());
   const [newEntryName, setNewEntryName] = useState("");
+  // Moving to another entry doesn't rebuild this view: the current entry stays
+  // on screen until the next one has loaded, then the content swaps in place,
+  // so stepping through the list doesn't flash. `wanted` is the entry asked
+  // for, so a late answer about the previous one is ignored.
+  const wanted = useRef(props.entityId);
+  wanted.current = props.entityId;
+  const sectionRef = useRef<HTMLElement>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -70,6 +78,18 @@ export function EntityDetail(props: {
       .getEntity(props.entityId)
       .then((detail) => {
         if (cancelled) return;
+        if (entity?.id !== detail.id) {
+          // A different entry: close whatever was open for the previous one.
+          setNewAlias("");
+          setCoverPickedGroup(true);
+          setGrouping(false);
+          setGroupLabel("");
+          setLinking(false);
+          setLinkWholeGroup(false);
+          setMerging(false);
+          setPicked(new Set());
+          setNewEntryName("");
+        }
         setEntity(detail);
         setName(detail.name);
         // Keep an unsaved draft across refreshes of the same entry.
@@ -80,6 +100,22 @@ export function EntityDetail(props: {
       cancelled = true;
     };
   }, [props.entityId, props.refreshKey]);
+
+  // A newly shown entry starts at the top.
+  useEffect(() => {
+    sectionRef.current?.scrollTo(0, 0);
+  }, [entity?.id]);
+
+  // R marks the open entry reviewed (keys.ts says when shortcuts are ignored).
+  // The handler is refreshed every render, so it always sees the current entry.
+  const markReviewedKey = useRef<() => void>(() => {});
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "r" && !shortcutBlocked(e)) markReviewedKey.current();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   if (!entity) {
     return <section className="entity-detail">{error ? <p className="banner banner--error">{error}</p> : <p className="empty">Loading…</p>}</section>;
@@ -100,6 +136,8 @@ export function EntityDetail(props: {
   }
 
   const apply = (updated: EntityDetailData, resetDescription: boolean) => {
+    // A change finishing after the list moved on to another entry.
+    if (updated.id !== wanted.current) return;
     setEntity(updated);
     setName(updated.name);
     if (resetDescription) setDescription(startingDescription(updated));
@@ -138,6 +176,11 @@ export function EntityDetail(props: {
   const save = (changes: EntityChanges) =>
     run(async () => apply(await api.updateEntity(entity.id, changes), changes.description !== undefined));
 
+  markReviewedKey.current = () => {
+    // Not while another entry is still loading in, or a change is being saved.
+    if (entity.id === props.entityId && entity.status === "new" && !saving) save({ status: "active" });
+  };
+
   const liveMentions = entity.mentions.filter((m) => !m.removed);
   const removedMentions = entity.mentions.filter((m) => m.removed);
   const notes = docNotes(entity);
@@ -171,7 +214,7 @@ export function EntityDetail(props: {
     });
 
   return (
-    <section className="entity-detail" aria-label="Details">
+    <section className="entity-detail" aria-label="Details" ref={sectionRef} aria-busy={entity.id !== props.entityId}>
       {error && (
         <p className="banner banner--error" role="alert">
           {error}
@@ -217,7 +260,12 @@ export function EntityDetail(props: {
         {entity.origin === "manual" && <span className="badge">added by hand</span>}
         <span className="detail-status__actions">
           {entity.status === "new" && (
-            <button className="secondary action action--ok" disabled={saving} onClick={() => save({ status: "active" })}>
+            <button
+              className="secondary action action--ok"
+              disabled={saving}
+              title="Shortcut: R. Up and Down move to the next entry."
+              onClick={() => save({ status: "active" })}
+            >
               <ReviewedIcon /> Mark reviewed
             </button>
           )}
@@ -535,7 +583,9 @@ export function EntityDetail(props: {
 
       <ImagesPanel
         entityId={entity.id}
-        searchBasis={entity.description || notes.join("; ")}
+        description={description}
+        unsaved={descriptionChanged}
+        notes={notes.join("; ")}
         refreshKey={props.refreshKey}
         onChanged={props.onChanged}
       />

@@ -122,6 +122,25 @@ describe("ImageService", () => {
     assert.deepEqual(result.warnings, []);
   });
 
+  test("a search uses the description box's text, saved or not, and falls back to the doc notes when the box is empty", async () => {
+    db.prepare("UPDATE entity SET description = 'saved: tall half-orc' WHERE id = ?").run(entityId);
+    const unsaved = await service.search(entityId, { description: "  edited: half-orc with a scarred face  " });
+    assert.equal(writer.inputs[0]!.description, "edited: half-orc with a scarred face");
+    assert.equal(unsaved.description_snapshot, "edited: half-orc with a scarred face");
+
+    // Typed queries record the box's text too.
+    const typed = await service.search(entityId, { queries: ["half-orc"], description: "typed: half-orc" });
+    assert.equal(typed.description_snapshot, "typed: half-orc");
+
+    // An emptied box means no description, so the doc's notes are used.
+    const emptied = await service.search(entityId, { description: "  " });
+    assert.equal(emptied.description_snapshot, "female half-orc");
+
+    // Without the box's text (batch search), the saved description is used.
+    const batch = await service.search(entityId);
+    assert.equal(batch.description_snapshot, "saved: tall half-orc");
+  });
+
   test("typed queries skip the query writer; one failing source is a warning, all failing is an error", async () => {
     openverse.fail = true;
     brave.results = { "half-orc warrior": [found("brave", "a")] };

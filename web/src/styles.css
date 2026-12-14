@@ -109,6 +109,11 @@ button:disabled {
   cursor: default;
 }
 
+/* A menu last used with the mouse isn't outlined (keys.ts). */
+select[data-pointer-focus]:focus {
+  outline: none;
+}
+
 input,
 select {
   border: 1px solid var(--border);
@@ -136,6 +141,9 @@ select {
 .toolbar h1 {
   font-size: 1.1rem;
   margin: 0;
+  /* Always one line, so the title doesn't rewrap as the buttons change layout. */
+  flex: none;
+  white-space: nowrap;
 }
 
 .campaign-picker {
@@ -143,6 +151,11 @@ select {
   align-items: center;
   gap: 8px;
   color: var(--muted);
+  /* When the toolbar runs out of room, the campaign menu narrows first (a much
+     larger shrink factor than anything else in the toolbar), down to the
+     minimum width of its column below. It never gets narrower than that, so it
+     can't slide under the buttons next to it. */
+  flex: 0 1000 auto;
 }
 
 .api-status {
@@ -312,22 +325,36 @@ button.secondary {
   color: var(--bad);
 }
 
-/* The doc count, when every doc was last in sync, and any problem, side by side. */
+/* The doc count, when every doc was last in sync, and any problem: side by
+   side with a dot between them, then stacked one per line when the toolbar
+   runs short of room, and only then cut short with "…". Each note carries a dot
+   before it; the list is pulled left by one dot's width and the outer box clips
+   it, so the dot at the start of each line is hidden. */
 .sync-notes {
-  display: flex;
-  align-items: center;
-  gap: 6px;
   min-width: 0;
+  overflow: hidden;
+}
+
+.sync-notes__list {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  row-gap: 2px;
+  margin-left: -1.2rem;
 }
 
 .sync-notes__item {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
   min-width: 0;
+  max-width: 100%;
 }
 
-.sync-notes__sep {
+.sync-notes__item::before {
+  content: "·";
+  flex: none;
+  width: 1.2rem;
+  text-align: center;
   color: var(--muted);
   font-size: 0.8rem;
 }
@@ -1013,11 +1040,25 @@ button.danger {
 }
 
 .image-tile__meta {
+  display: flex;
+  gap: 4px;
   font-size: 0.75rem;
   color: var(--muted);
   padding: 4px 8px 0;
+  white-space: nowrap;
+}
+
+/* The site name gives way first; the pixel size never gets cut off. */
+.image-tile__source {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.image-tile__size {
+  flex: none;
+  font-size: 0.75rem;
+  color: var(--muted);
   white-space: nowrap;
 }
 
@@ -1258,6 +1299,24 @@ button.action:hover:not(:disabled) {
   gap: 6px;
 }
 
+/* Docs, Sync now and Add entry look alike at every width: an icon beside a
+   one-line label, and on narrower windows the icon above the label, which
+   saves room without wrapping any label. */
+.toolbar-button {
+  flex: none;
+  white-space: nowrap;
+}
+
+@media (max-width: 1100px) {
+  .toolbar-button {
+    flex-direction: column;
+    gap: 2px;
+    padding-top: 3px;
+    padding-bottom: 3px;
+    font-size: 0.85rem;
+  }
+}
+
 .icon-button {
   display: inline-flex;
   align-items: center;
@@ -1292,8 +1351,13 @@ button.action:hover:not(:disabled) {
   font-weight: 700;
 }
 
+/* The menu's column is as wide as its longest name when there's room. When
+   the toolbar is short of room it narrows, but never below what the open
+   campaign's name needs (up to a point: a very long name is cut short with "…"). */
 .campaign-picker__control {
-  display: inline-flex;
+  display: inline-grid;
+  /* --campaign-menu-min is set in App.tsx from the open campaign's name. */
+  grid-template-columns: minmax(var(--campaign-menu-min, 6rem), max-content) auto;
   align-items: stretch;
 }
 
@@ -1301,6 +1365,9 @@ button.action:hover:not(:disabled) {
 .campaign-picker__control select {
   border-top-right-radius: 0;
   border-bottom-right-radius: 0;
+  width: 100%;
+  min-width: 0;
+  text-overflow: ellipsis;
 }
 
 .campaign-picker__control .icon-button {

@@ -1,6 +1,7 @@
 import { createReadStream } from "node:fs";
 import type { FastifyInstance } from "fastify";
 import type { ImageService } from "../images/images.ts";
+import type { UndoService } from "../undo/undo.ts";
 
 const idParam = (name: string) => ({
   type: "object",
@@ -9,15 +10,17 @@ const idParam = (name: string) => ({
 });
 
 /** Image search, kept images and batch search. */
-export function registerImageRoutes(app: FastifyInstance, images: ImageService) {
+/** Rejecting a search result (and taking that back) is undoable; keeping and removing images aren't yet. */
+export function registerImageRoutes(app: FastifyInstance, images: ImageService, undo: UndoService) {
   app.get<{ Params: { entityId: number } }>(
     "/api/entities/:entityId/images",
     { schema: { params: idParam("entityId") } },
     async (request) => images.forEntity(request.params.entityId),
   );
 
-  // Without queries, Claude writes them from the entry's description.
-  app.post<{ Params: { entityId: number }; Body: { queries?: string[] } | undefined }>(
+  // Without queries, Claude writes them from the entry's description: the
+  // text in the description box (sent as `description`, saved or not), or the saved one.
+  app.post<{ Params: { entityId: number }; Body: { queries?: string[]; description?: string } | undefined }>(
     "/api/entities/:entityId/image-search",
     {
       schema: {
@@ -25,11 +28,14 @@ export function registerImageRoutes(app: FastifyInstance, images: ImageService) 
         body: {
           type: ["object", "null"],
           additionalProperties: false,
-          properties: { queries: { type: "array", maxItems: 5, items: { type: "string", maxLength: 200 } } },
+          properties: {
+            queries: { type: "array", maxItems: 5, items: { type: "string", maxLength: 200 } },
+            description: { type: "string", maxLength: 10_000 },
+          },
         },
       },
     },
-    async (request) => images.search(request.params.entityId, { queries: request.body?.queries }),
+    async (request) => images.search(request.params.entityId, { queries: request.body?.queries, description: request.body?.description }),
   );
 
   app.post<{ Params: { candidateId: number } }>(
@@ -51,7 +57,12 @@ export function registerImageRoutes(app: FastifyInstance, images: ImageService) 
         },
       },
     },
-    async (request) => images.decide(request.params.candidateId, request.body.decision),
+    async (request) => {
+      const e = undo.candidateEntity(request.params.candidateId);
+      const label = request.body.decision === "rejected" ? `Reject an image for "${e?.name}"` : `Bring back a rejected image for "${e?.name}"`;
+      const run = () => images.decide(request.params.candidateId, request.body.decision);
+      return e ? undo.record(e.campaign_id, label, run) : run();
+    },
   );
 
   app.get<{ Params: { imageId: number } }>(

@@ -49,13 +49,13 @@ Everything above was built. None of the stretch items below were reached.
 
 ## 4. Workflow
 
-0. **Set up a campaign** (once): create a campaign such as "Myridia" and add its doc or docs by pasting each doc's URL. Docs can be added, made cold (auto-sync paused) or hot again, or removed later (section 6.1). Everything below happens inside the selected campaign.
-1. **Sync** runs when the app starts, when I click *Sync now*, when a cold doc's auto-sync is resumed, and automatically while the app is open and at least one doc is hot. The auto-sync interval is a campaign setting (`auto_sync_minutes`, 5 by default, 1 to 1440) and is counted from the end of the latest sync, so a manual *Sync now* restarts the wait. If the browser delayed the timer (a background tab, a sleeping computer), an overdue auto-sync runs on returning to the tab. With no hot docs, automatic sync is off. Being *in sync* means the last check succeeded, whether or not it found changes. Every doc the campaign has a link to is *tracked*. A tracked doc is **hot** while it's auto-synced and **cold** once its auto-sync is paused (stored state `paused`; section 6.1). Automatic sync and plain *Sync now* only check hot docs. While any doc is cold, *Sync now* turns into a split button whose menu can also **sync all docs, including cold ones**; that syncs each cold doc once and leaves it cold. The toolbar shows how many docs are hot and cold, when the app was last in sync with **every** doc (the oldest `last_synced_at`), and, when some docs are hot and others cold, a separate note for when the hot docs alone were all in sync. Tooltips show what the last check found, when updates last came in, and when the next auto-sync is due. New entities show up in their tabs marked **new**. The app never prompts me for anything.
-2. **Browse** the five tabs: *Portraits, Creatures, Scenes, Battlemaps, Items*. Entries can be sorted by name, by mention count, by first appearance in the doc, or by recently added, and filtered by status or "has images." The default view hides dismissed and orphaned entries. A view switch with counts, such as *Orphaned (3) · Dismissed (12) · All*, shows them, and from there I can restore or permanently delete an entry.
-3. **Review** an entity when I choose. Its page shows the mentions (doc excerpts) and any appearance details the extraction found. From there I can rename, recategorize, dismiss, merge it with another entity, put it in a group, or link a scene to a battlemap.
+0. **Set up a campaign** (once): create a campaign such as "Myridia" and add its doc or docs by pasting each doc's URL. Docs can be added, paused (auto-sync off) or made active again, or removed later (section 6.1). Everything below happens inside the selected campaign.
+1. **Sync** runs when the app starts, when I click *Sync now*, when a paused doc's auto-sync is resumed, and automatically while the app is open and at least one doc is active. The auto-sync interval is a campaign setting (`auto_sync_minutes`, 5 by default, 1 to 1440), set in the Docs dialog or in campaign settings, and is counted from the end of the latest sync, so a manual *Sync now* restarts the wait. If the browser delayed the timer (a background tab, a sleeping computer), an overdue auto-sync runs on returning to the tab. With no active docs, automatic sync is off. Being *in sync* means the last check succeeded, whether or not it found changes. Every doc the campaign has a link to is *tracked*. A tracked doc is **active** while it's auto-synced and **paused** once its auto-sync is paused (stored state `paused`; section 6.1). Automatic sync and plain *Sync now* only check active docs. While any doc is paused, *Sync now* turns into a split button whose menu can also **sync all docs, including paused ones**; that syncs each paused doc once and leaves it paused. The toolbar shows how many docs are active and paused, when the app was last in sync with **every** doc (the oldest `last_synced_at`), and, when some docs are active and others paused, a separate note for when the active docs alone were all in sync. Tooltips show what the last check found, when updates last came in, and when the next auto-sync is due. New entities show up in their tabs marked **new**. The app never prompts me for anything.
+2. **Browse** the five tabs: *Portraits, Creatures, Scenes, Battlemaps, Items*. The Up and Down arrow keys step through the list and open each row, including group headers and the versions of expanded groups. The campaign overview sits in that loop between the last row and the first: Down from the last row and Up from the first go to it, and from it Down opens the first row and Up the last. Left and Right switch tabs, wrapping around at either end. Stepping through entries swaps the detail pane's content in place once the next entry has loaded, rather than rebuilding it, so it doesn't flash. Entries can be sorted by name, by mention count, by first appearance in the doc, or by recently added, and filtered by status or "has images." The default view hides dismissed and orphaned entries. A view switch with counts, such as *Orphaned (3) · Dismissed (12) · All*, shows them, and from there I can restore or permanently delete an entry.
+3. **Review** an entity when I choose. *Mark reviewed* (or the R key) clears its **new** badge, and so does any edit. To acknowledge many at once, the list offers *Mark N new as reviewed* for the new entries in the current view and search. Its page shows the mentions (doc excerpts) and any appearance details the extraction found. From there I can rename, recategorize, dismiss, merge it with another entity, put it in a group, or link a scene to a battlemap.
 4. **Describe** the entity. It has one description, which I write. The app may pre-fill it from appearance details in the doc.
    - **In bulk:** export the current tab (or a selection) as a CSV with id, category, name, aliases, the doc's appearance notes and the description. I fill in descriptions in a spreadsheet or editor, then import the file. Import only changes descriptions, matched by id. It reports how many were updated, unchanged or skipped. A row is skipped if that entity was edited in the app after the export, so neither copy silently overwrites the other.
-5. **Find images.** The app turns the description into 2–3 search queries, which I can edit. It runs them against Brave (and Openverse, if turned on) and shows one combined grid with duplicates removed.
+5. **Find images.** The app turns the description into 2–3 search queries, which I can edit. A search uses the text in the description box at that moment, even if it isn't saved, and records that text with the search so its results always show what they were based on. An empty box falls back to the doc's appearance notes; batch searches use the saved description. It runs them against Brave (and Openverse, if turned on) and shows one combined grid with duplicates removed.
    - **In bulk:** select entities (or "everything in this tab with a description and no images") and press one button. The app shows the estimated number of API calls first, then runs the searches one after another in the background with a progress count. The results wait on each entity for review.
 6. **Choose.** Images I keep are downloaded and attached to the entity. I can mark the rest as rejected or just ignore them.
 7. **Export.** The app copies an entity's kept images into Foundry's `Data` folder under `campaign-images/<category>/`.
@@ -120,10 +120,10 @@ Extraction and resolution run per campaign: the entity list sent to Claude only 
 | Action | What happens |
 |---|---|
 | **Add** | Paste a doc URL into a campaign. The app checks that it can read the doc, stores it as `active`, and runs a first sync, which extracts every chunk. If the doc was removed from this campaign before, it's reactivated rather than added twice. |
-| **Pause auto-sync** | The doc turns **cold**: state becomes `paused`. Automatic sync and plain *Sync now* skip it. Its chunks, mentions and entities are kept as they are. *Sync all docs, including cold* still syncs it once, and it stays cold afterward; if it can't be read then, the error is recorded but it stays cold. |
-| **Resume auto-sync** | The doc turns **hot** again: state returns to `active`, and it syncs right away to pick up whatever changed while it was cold. |
+| **Pause auto-sync** | The doc is **paused**: state becomes `paused`. Automatic sync and plain *Sync now* skip it. Its chunks, mentions and entities are kept as they are. *Sync all docs, including paused* still syncs it once, and it stays paused afterward; if it can't be read then, the error is recorded but it stays paused. |
+| **Resume auto-sync** | The doc is **active** again: state returns to `active`, and it syncs right away to pick up whatever changed while it was paused. |
 | **Remove** | State becomes `removed`. A final sync run marks all its chunks removed, so entities that only this doc mentioned become orphaned. **My work is never deleted:** entities with a description, images, a group, links or manual edits stay. An optional checkbox also deletes the doc's untouched entities (still `new`, no description, no images). |
-| **Unavailable** | (Still hot.) The doc was deleted in Drive or access was lost. Sync records the error, sets the state to `unavailable`, and changes nothing else. Fixing access and syncing again sets it back to `active`. |
+| **Unavailable** | (Still active for auto-sync.) The doc was deleted in Drive or access was lost. Sync records the error, sets the state to `unavailable`, and changes nothing else. Fixing access and syncing again sets it back to `active`. |
 
 Moving a doc to another campaign isn't supported in v1. Remove it and add it to the other campaign.
 
@@ -172,6 +172,8 @@ erDiagram
     ENTITY ||--o{ IMAGE : owns
     IMAGE_CANDIDATE |o--o| IMAGE : "kept as"
     ENTITY ||--o{ SUGGESTION_REJECTION : "rejected pair"
+    CAMPAIGN ||--o{ UNDO_ACTION : "edit history"
+    UNDO_ACTION ||--o{ UNDO_CHANGE : "rows touched"
 
     CAMPAIGN {
         int id PK
@@ -292,7 +294,24 @@ erDiagram
         text exported_path
         text created_at
     }
+    UNDO_ACTION {
+        int id PK
+        int campaign_id FK
+        text label
+        text created_at
+        int undone
+    }
+    UNDO_CHANGE {
+        int id PK
+        int action_id FK
+        text table_name
+        text row_key
+        text before
+        text after
+    }
 ```
+
+`UNDO_STATE` (not drawn) is a single row saying which action is being recorded, if any, and whether an undo or redo is putting rows back.
 
 **Constraints and indexes**
 - `DOCUMENT`: unique `(campaign_id, google_file_id)`. `state` is limited to `active`, `paused`, `removed` or `unavailable` with a `CHECK` constraint.
@@ -323,6 +342,16 @@ erDiagram
   - Composite foreign keys keep both entities in the rejection's campaign.
   - Rows are deleted along with either entity.
 - **Orphaned (derived):** `origin = 'extracted'` and no mention in a chunk where `removed_sync_id IS NULL`. This is a query or view, not a stored column.
+- **Undo history** (section 9.1): `UNDO_CHANGE.row_key` is the row's primary key as a JSON array, and `before` / `after` are the whole row as JSON objects (NULL for an insert's before or a delete's after); `CHECK`s require valid JSON and at least one of the two. `UNDO_ACTION` is indexed on `(campaign_id, undone, id)` and `UNDO_CHANGE` on `(action_id, id)`; both cascade away with their campaign.
+
+### 9.1 Undo and redo
+
+Cmd+Z undoes my latest edit in the current campaign and Cmd+Shift+Z redoes it (Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y elsewhere). In a text box the keys keep undoing typing instead, and they wait while a dialog is open. A note under the toolbar says what was undone or redone.
+
+- **What's undoable:** each edit is one step: entry edits (name, description, category, mark reviewed, dismiss, restore), *Mark N new as reviewed*, *Different* on a possible duplicate, merges, moving or removing mentions, adding and removing names, adding an entry by hand, everything about groups and links (including keeping suggestions), rejecting a search result or taking that back, and applying a CSV import. **Not undoable yet:** keeping or removing an image (the files would have to be kept around), permanent delete, doc actions (add, pause, resume, remove), campaign settings, searches and syncs.
+- **Recording:** each undoable request runs as one transaction that first adds an `UNDO_ACTION` row and points `UNDO_STATE.capture_action_id` at it. While that's set, `AFTER INSERT/UPDATE/DELETE` triggers on the tracked tables (`ENTITY`, `ENTITY_ALIAS`, `MENTION`, `ENTITY_GROUP`, `SCENE_BATTLEMAP_LINK`, `SUGGESTION_REJECTION`, `IMAGE_CANDIDATE`, `IMAGE`) copy each changed row into `UNDO_CHANGE` as before and after JSON. Cascades and other triggers are captured the same way. Sync never sets the pointer, so its writes aren't recorded. An action that ends up changing nothing isn't kept.
+- **Undo and redo:** the app folds an action's changes into one before and one after state per row. Undo first checks that every one of those rows still matches its *after* state (redo: its *before* state). If any doesn't, usually because a sync changed it since, the action is dropped from the history with a note instead of overwriting the newer data. Otherwise every row is put back in one transaction, walking the action backward for undo and forward for redo, with foreign key checks deferred to the commit. `UNDO_STATE.replaying` keeps the `updated_at` trigger from stamping restored rows.
+- **History:** kept in the database per campaign, so it survives reloads and restarts, and trimmed to the latest 100 actions. A new action clears the redo list.
 
 ## 10. Tech stack
 
@@ -341,7 +370,7 @@ erDiagram
 
 ```
 ┌───────────────────────────────────────────────────────────────────────┐
-│ Campaign: [Myridia ▾⚙] [Docs] [Sync now|▾] [+ Add]  2 hot, 1 cold · All docs in sync as of 9:15 AM · Hot docs in sync as of 2:15 PM │
+│ Campaign: [Myridia ▾⚙] [Docs] [Sync now|▾] [+ Add]  2 active, 1 paused · All docs in sync as of 9:15 AM · Active docs in sync as of 2:15 PM │
 ├───────────────────────────────────────────────────────────────────────┤
 │ Portraits | Creatures | Scenes | Battlemaps | Items                   │
 ├──────────────────────────────┬────────────────────────────────────────┤
@@ -358,9 +387,9 @@ erDiagram
 └──────────────────────────────┴────────────────────────────────────────┘
 ```
 
-Until an entry or group is opened, the detail pane shows the **campaign overview**: progress per tab, what needs attention (each possible duplicate can be merged or marked different right there, as on the entry's own page), recent finds, and the docs. Its Docs section sums them up (hot and cold counts, when all docs and when the hot docs were last in sync, total paragraphs and paragraphs waiting for extraction), then lists each doc with a link to it in Google Docs, its hot/cold state, paragraphs, entries it mentions and how many are unique to it, when it was last in sync, last sent updates and was last edited in Google, what its latest sync did, when it was added, and its last error.
+Until an entry or group is opened, the detail pane shows the **campaign overview**: progress per tab, what needs attention (each possible duplicate can be merged or marked different right there, as on the entry's own page), recent finds, and the docs. Its Docs section sums them up (active and paused counts, when all docs and when the active docs were last in sync, total paragraphs and paragraphs waiting for extraction), then lists each doc with a link to it in Google Docs, whether it's active or paused, paragraphs, entries it mentions and how many are unique to it, when it was last in sync, last sent updates and was last edited in Google, what its latest sync did, when it was added, and its last error.
 
-The list supports multi-select for merge and group. **Docs ⚙** opens the current campaign's doc list, with each doc's state, when it was last in sync (`last_synced_at`), when it last sent updates (derived from `SYNC_RUN`), and its last error, plus buttons to add docs, pause or resume their auto-sync, and remove them. **+ Add** adds an entity by hand.
+The list supports multi-select for merge and group. **Docs ⚙** opens the current campaign's doc list, with each doc's state, when it was last in sync (`last_synced_at`), when it last sent updates (derived from `SYNC_RUN`), and its last error, plus buttons to add docs, pause or resume their auto-sync, and remove them, and the campaign's auto-sync interval. **+ Add** adds an entity by hand.
 
 ## 12. Build plan
 
@@ -378,7 +407,7 @@ The phases add up to about 43 hours, a little over the expected 30–40. If time
 | 4b | Description export/import (CSV) | 2 | in R | A round trip through a spreadsheet updates descriptions, and a row edited in the app meanwhile is skipped |
 | 5 | Image search: query writing, Brave and Openverse, candidates, keep/download, batch search | 6 | 3 | I can find and keep a portrait for an NPC, and run searches for a whole tab at once |
 | 6 | Export to Foundry's `Data` folder | 1 | 2 | Kept images appear in Foundry's file picker |
-| R | *Not planned:* refinement from using the app: CSV, accepting suggestions, sync timing, hot/cold docs, auto-sync setting, UI rework | — | 6 | — |
+| R | *Not planned:* refinement from using the app: CSV, accepting suggestions, sync timing, active/paused docs, auto-sync setting, UI rework | — | 6 | — |
 | 7 | Collaboration (required, at least 3 h, planned in class on Mon 12/7 and Wed 12/9) | 3 | 3 | Notes for the collaboration report |
 | 8 | Final report, diagrams, demo GIF/video, class post, collaboration PDF | 5 | 4 | Submitted |
 | — | *Stretch:* image generation | +3 | — | — |
@@ -402,7 +431,7 @@ Phases 1–3 are the foundation. Leave Thursday evening for the report, no matte
 The full log is in [LOG.md](LOG.md): 33 hours, against 43 planned.
 - **Nothing on the cut list was cut.** Foundry export, the CSV round trip, and the link UI were all built. Only the stretch items (image generation, Electron, a Foundry module) were left for later.
 - **The foundation came in under plan.** The sync, extraction, and image search phases each took about half their planned time, partly because the spec had settled the data model before any code depended on it.
-- **Refinement took the time instead.** About 6 hours went into changes that came from using the app on the real campaign doc rather than from the plan: the hot/cold doc model and *Sync all docs, including cold*, an adjustable auto-sync interval, accepting suggested groups and links, the campaign overview's details, Openverse becoming opt-in, and a UI rework.
+- **Refinement took the time instead.** About 6 hours went into changes that came from using the app on the real campaign doc rather than from the plan: the active/paused doc model and *Sync all docs, including paused*, an adjustable auto-sync interval, accepting suggested groups and links, the campaign overview's details, Openverse becoming opt-in, and a UI rework.
 - **The schedule slipped a day in the middle.** Phases 1–3 matched the plan (12/4–12/6, with a planning session on 12/4). Monday 12/7 had only the in-class collaboration hour, so phase 4 moved to 12/8, phases 5 and 6 to 12/8–12/9, and refinement, the remaining collaboration, and the report to 12/9–12/10.
 - **Collaboration changed shape.** The Wednesday 12/9 class session didn't happen for me, so the remaining 2 hours became a demo for a friend who is a CS major and a DM on 12/10. His feedback became the future ideas in section 2.
 

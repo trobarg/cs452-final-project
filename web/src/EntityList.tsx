@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   api,
   type Category,
@@ -9,8 +9,9 @@ import {
   type SearchMatch,
 } from "./api.ts";
 import { Highlight } from "./Highlight.tsx";
-import { GroupIcon, SearchIcon } from "./icons.tsx";
+import { GroupIcon, ReviewedIcon, SearchIcon } from "./icons.tsx";
 import { ImportDescriptions } from "./ImportDescriptions.tsx";
+import { shortcutBlocked } from "./keys.ts";
 import type { BatchStatus } from "./api.ts";
 
 type SortMode = "mentions" | "name" | "appearance" | "recent";
@@ -61,6 +62,9 @@ type Row = { kind: "entity"; entity: EntityListItem } | { kind: "group"; group: 
 
 const SORT_STORAGE_KEY = "campaign-image-finder.sort";
 
+/** The attribute that lets the keyboard find a row on the page, e.g. data-nav="entity-12". */
+const navKey = (s: Selection) => `${s.kind}-${s.id}`;
+
 /**
  * The sort chosen for each tab, kept in this browser so it survives reloads.
  * Storage can be unavailable (private windows, blocked site data), so every
@@ -110,6 +114,8 @@ export function EntityList(props: {
   onSearchChange: (text: string) => void;
   onSelect: (entityId: number) => void;
   onSelectGroup: (groupId: number) => void;
+  /** Shows the campaign overview, which the arrow keys treat as sitting above the first row. */
+  onShowOverview: () => void;
   onError: (message: string) => void;
   /** Called after something in the campaign changes (e.g. an import), so other views refresh. */
   onChanged: () => void;
@@ -214,6 +220,80 @@ export function EntityList(props: {
     return result.sort((a, b) => order(lead(a), lead(b)));
   }, [data, sort, view, searching]);
 
+  /** New entries in this view (and search), which the quick "Mark reviewed" button covers. */
+  const unreviewed = (data?.entities ?? []).filter((e) => e.status === "new");
+
+  async function markAllReviewed() {
+    const n = unreviewed.length;
+    const what = `${n} new ${searching ? "matching " : ""}${props.categoryLabel.toLowerCase()}`;
+    if (!window.confirm(`Mark ${what} reviewed? The "new" badges go away; nothing else about them changes.`)) return;
+    try {
+      await api.markReviewed(props.campaignId, unreviewed.map((e) => e.id));
+      props.onChanged();
+    } catch (err) {
+      props.onError((err as Error).message);
+    }
+  }
+
+  // Every row the arrow keys can land on, top to bottom: entries, group
+  // headers, and the versions of groups that are expanded.
+  const nav = useMemo<Selection[]>(
+    () =>
+      rows.flatMap((row): Selection[] =>
+        row.kind === "entity"
+          ? [{ kind: "entity", id: row.entity.id }]
+          : [
+              { kind: "group", id: row.group.id },
+              ...(collapsed.has(row.group.id) ? [] : row.members.map((m): Selection => ({ kind: "entity", id: m.id }))),
+            ],
+      ),
+    [rows, collapsed],
+  );
+
+  // Up and Down step through the list and open each row. The campaign overview
+  // sits in the loop between the last row and the first: Down from the last row
+  // and Up from the first go to it, and from it Down opens the first row and Up
+  // the last. (Left and Right switch tabs; see App.tsx.)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.key !== "ArrowUp" && e.key !== "ArrowDown") || shortcutBlocked(e) || nav.length === 0) return;
+      const current = props.selected;
+      const index = current ? nav.findIndex((s) => s.kind === current.kind && s.id === current.id) : -1;
+      const toOverview = e.key === "ArrowDown" ? index === nav.length - 1 : index === 0;
+      if (toOverview) {
+        e.preventDefault();
+        props.onShowOverview();
+        (document.activeElement as HTMLElement | null)?.blur();
+        return;
+      }
+      const next: Selection | undefined =
+        e.key === "ArrowDown" ? nav[index + 1] : nav[index < 0 ? nav.length - 1 : index - 1];
+      if (!next) return;
+      e.preventDefault();
+      if (next.kind === "entity") props.onSelect(next.id);
+      else props.onSelectGroup(next.id);
+      // Move focus along, so Enter or Space acts on the row now shown.
+      document.querySelector<HTMLElement>(`[data-nav="${navKey(next)}"]`)?.focus({ preventScroll: true });
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
+
+  // Keep the open row in view whenever a different one is chosen (not on every
+  // refresh, so a list scrolled by hand stays put during auto-sync). The tools
+  // pinned at the top of the list cover its first rows, so the list scrolls as
+  // if its top edge were just below them; their height changes (a batch
+  // search's progress, a search's match count), so it's measured each time.
+  const listRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const list = listRef.current;
+    const row = props.selected && list?.querySelector(`[data-nav="${navKey(props.selected)}"]`);
+    if (!list || !row) return;
+    const pinned = list.querySelector<HTMLElement>(".list-controls")?.offsetHeight ?? 0;
+    list.style.scrollPaddingTop = `${pinned}px`;
+    row.scrollIntoView({ block: "nearest" });
+  }, [props.selected?.kind, props.selected?.id]);
+
   const toggle = (groupId: number) =>
     setCollapsed((current) => {
       const next = new Set(current);
@@ -225,6 +305,7 @@ export function EntityList(props: {
   const renderEntity = (entity: EntityListItem, nested = false) => (
     <li key={entity.id}>
       <button
+        data-nav={navKey({ kind: "entity", id: entity.id })}
         className={`entity-row${nested ? " entity-row--nested" : ""}${props.selected?.kind === "entity" && props.selected.id === entity.id ? " entity-row--selected" : ""}`}
         onClick={() => props.onSelect(entity.id)}
       >
@@ -264,7 +345,7 @@ export function EntityList(props: {
   );
 
   return (
-    <section className="entity-list" aria-label={props.categoryLabel}>
+    <section className="entity-list" aria-label={props.categoryLabel} ref={listRef}>
       <div className="list-controls">
         <div className="view-switch" role="tablist" aria-label="View">
           {(Object.keys(VIEW_LABELS) as EntityView[]).map((v) => (
@@ -325,6 +406,15 @@ export function EntityList(props: {
             </button>
           )
         )}
+        {unreviewed.length > 1 && (
+          <button
+            className="secondary action action--ok batch-button"
+            title="Clear the new badges in this list at once. One entry at a time: open it and press R."
+            onClick={markAllReviewed}
+          >
+            <ReviewedIcon /> Mark {unreviewed.length} new {searching ? "matching " : ""}as reviewed
+          </button>
+        )}
         {data && data.entities.length > 0 && (
           <div className="csv-tools">
             <span className="detail-label">Descriptions:</span>
@@ -367,7 +457,12 @@ export function EntityList(props: {
               >
                 {/* The name lines up with ungrouped entries; badges sit where an entry's badges do, and the
                     toggle takes the mention-count column so a group's number can't be read as mentions. */}
-                <button className="group__open" title="Open this group" onClick={() => props.onSelectGroup(row.group.id)}>
+                <button
+                  className="group__open"
+                  data-nav={navKey({ kind: "group", id: row.group.id })}
+                  title="Open this group"
+                  onClick={() => props.onSelectGroup(row.group.id)}
+                >
                   <span className="entity-row__name">{row.group.label}</span>
                   <span className="group-count" title={`${row.members.length} version${row.members.length === 1 ? "" : "s"} shown here`}>
                     <GroupIcon />

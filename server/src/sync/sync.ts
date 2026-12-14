@@ -178,7 +178,7 @@ export class SyncService {
     if ((doc.state === "paused" && !options.includePaused) || doc.state === "removed") {
       throw conflict(
         doc.state === "paused"
-          ? `"${doc.title ?? "This doc"}" is cold (auto-sync paused), so it's only synced with the cold docs included.`
+          ? `"${doc.title ?? "This doc"}" is paused, so it's only synced when paused docs are included.`
           : `"${doc.title ?? "This doc"}" was removed, so it isn't synced.`,
       );
     }
@@ -312,10 +312,10 @@ export class SyncService {
     return this.getDocument(documentId);
   }
 
-  /** Starts tracking a paused doc again, and syncs it right away to catch up on edits made meanwhile. */
+  /** Resumes auto-sync for a paused doc, and syncs it right away to catch up on edits made meanwhile. */
   async resume(documentId: number): Promise<{ document: DocumentRow; sync: SyncResult }> {
     const doc = this.getDocument(documentId);
-    if (doc.state !== "paused") throw conflict(`Only cold docs can have auto-sync resumed; this one is ${doc.state}.`);
+    if (doc.state !== "paused") throw conflict(`Only paused docs can have auto-sync resumed; this one is ${doc.state}.`);
     this.db.prepare("UPDATE document SET state = 'active' WHERE id = ?").run(documentId);
     const sync = await this.syncDocument(documentId);
     return { document: this.getDocument(documentId), sync };
