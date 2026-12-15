@@ -1,7 +1,7 @@
 import { useEffect, useState, type SyntheticEvent } from "react";
 import { api, type Campaign, type DocumentSummary, type SyncResult } from "./api.ts";
 import { AutoSyncSetting } from "./AutoSyncSetting.tsx";
-import { ACTIVE_PAUSED_HELP } from "./docStatus.ts";
+import { activePausedHelp } from "./docStatus.ts";
 import { Modal, ModalHeader } from "./Modal.tsx";
 
 // Active docs are auto-synced; paused ones are skipped by auto-sync (docStatus.ts).
@@ -97,7 +97,7 @@ export function DocsPanel(props: {
                 </a>
                 <span
                   className={`badge${doc.state === "unavailable" ? " badge--warn" : doc.state === "active" ? " badge--ok" : ""}`}
-                  title={doc.state === "unavailable" ? "Active, but the app can't read it right now." : ACTIVE_PAUSED_HELP}
+                  title={doc.state === "unavailable" ? "Active, but the app can't read it right now." : activePausedHelp((docs ?? []).filter((d) => d.state !== "removed"))}
                 >
                   {STATE_LABELS[doc.state]}
                 </span>

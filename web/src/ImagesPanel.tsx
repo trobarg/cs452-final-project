@@ -199,10 +199,15 @@ export function ImagesPanel(props: {
       </button>
     ) : (
       <>
-        <button disabled={working.has(c.id)} onClick={() => onCandidate(c, "keep")}>
+        <button disabled={working.has(c.id)} title="Download this image and keep it with the entry" onClick={() => onCandidate(c, "keep")}>
           {working.has(c.id) ? "Saving…" : "Keep"}
         </button>
-        <button className="link-button" disabled={working.has(c.id)} onClick={() => onCandidate(c, "reject")}>
+        <button
+          className="link-button"
+          disabled={working.has(c.id)}
+          title="Hide this result. Show rejected brings it back."
+          onClick={() => onCandidate(c, "reject")}
+        >
           Not this
         </button>
       </>
@@ -246,14 +251,23 @@ export function ImagesPanel(props: {
       )}
       {data.images.length > 0 && (
         <div className="detail-actions">
-          <button className="secondary" disabled={!!busy} onClick={exportToFoundry}>
+          <button
+            className="secondary"
+            disabled={!!busy}
+            title="Copy this entry's kept images into the campaign's Foundry folder (set in campaign settings)"
+            onClick={exportToFoundry}
+          >
             {data.images.some((i) => !i.foundry_path) ? "Export to Foundry" : "Export again"}
           </button>
         </div>
       )}
 
       <div className="detail-actions">
-        <button disabled={!!busy} onClick={() => search()}>
+        <button
+          disabled={!!busy}
+          title="Claude writes a few image search queries from the description, then the app searches the web with them"
+          onClick={() => search()}
+        >
           {busy ?? (data.searches.length ? "New search from the description" : "Find images")}
         </button>
         {!props.description.trim() && !props.notes ? (

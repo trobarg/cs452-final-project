@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import {
   api,
   type Category,
@@ -114,8 +114,16 @@ export function EntityList(props: {
   onSearchChange: (text: string) => void;
   onSelect: (entityId: number) => void;
   onSelectGroup: (groupId: number) => void;
+  /** Entries picked together (two or more), in list order; empty when one thing or nothing is open. */
+  multi: number[];
+  onMultiChange: (entityIds: number[]) => void;
   /** Shows the campaign overview, which the arrow keys treat as sitting above the first row. */
   onShowOverview: () => void;
+  /** The batch image search running or last finished (kept by the parent, which polls it). */
+  batch: BatchStatus | null;
+  onDismissBatch: () => void;
+  /** Asks to search for images for these entries (the parent confirms first). */
+  onFindImages: (entityIds: number[], what: string) => void;
   onError: (message: string) => void;
   /** Called after something in the campaign changes (e.g. an import), so other views refresh. */
   onChanged: () => void;
@@ -133,38 +141,16 @@ export function EntityList(props: {
     });
   const [data, setData] = useState<EntityListData | null>(null);
   const [collapsed, setCollapsed] = useState<Set<number>>(new Set());
-  const [batch, setBatch] = useState<BatchStatus | null>(null);
-
-  // While a batch search runs, check on it every couple of seconds.
-  useEffect(() => {
-    if (!batch?.running) return;
-    const timer = window.setInterval(() => {
-      api
-        .batchStatus(batch.id)
-        .then(setBatch)
-        .catch(() => setBatch(null));
-    }, 2000);
-    return () => window.clearInterval(timer);
-  }, [batch?.id, batch?.running]);
+  const batch = props.batch;
 
   /** Entries in this view (and search) with no images yet, which a batch search would cover. */
   const needingImages = (data?.entities ?? []).filter((e) => e.image_count === 0 && e.status !== "dismissed");
 
-  async function startBatch() {
-    const n = needingImages.length;
-    const ok = window.confirm(
-      `Search for images for ${n} ${props.categoryLabel.toLowerCase()} that don't have any yet?\n\n` +
-        `This makes up to ${n} small Claude calls (roughly a cent each) to write queries, and up to ${n * 3} Brave searches ` +
-        `(about ${Math.ceil((n * 3) / 10)}% of the free monthly credit). Entries with no description and no notes from the doc are skipped. ` +
-        `Results wait on each entry for you to review.`,
+  const startBatch = () =>
+    props.onFindImages(
+      needingImages.map((e) => e.id),
+      `${needingImages.length} ${searching ? "matching " : ""}${props.categoryLabel.toLowerCase()} without images`,
     );
-    if (!ok) return;
-    try {
-      setBatch(await api.startBatchSearch(props.campaignId, needingImages.map((e) => e.id)));
-    } catch (err) {
-      props.onError((err as Error).message);
-    }
-  }
 
   useEffect(() => {
     let cancelled = false;
@@ -210,7 +196,7 @@ export function EntityList(props: {
     const placeholder = (group: GroupInfo): EntityListItem => ({
       id: -group.id, category: group.category, name: group.label, status: "active", origin: "manual", group_id: group.id,
       group_source: "manual", possible_duplicate_of: null, has_description: 0, live_mention_count: -1, is_orphaned: 0,
-      first_appearance: null, image_count: 0, created_at: "", alias_text: null,
+      first_appearance: null, image_count: 0, created_at: "", alias_text: null, has_draft: 0,
     });
     const lead = (row: Row): EntityListItem => {
       if (row.kind === "entity") return row.entity;
@@ -302,12 +288,94 @@ export function EntityList(props: {
       return next;
     });
 
+  // --- picking several entries -------------------------------------------------
+  // A plain click opens one entry. Shift-click picks the range from the last
+  // clicked entry, Cmd-click (Ctrl elsewhere) adds or removes one, and pressing
+  // on an entry and dragging over others picks the range dragged across. Two or
+  // more picked entries show together in the detail pane; Escape ends it.
+  const multiSet = new Set(props.multi);
+  const entityOrder = nav.filter((s) => s.kind === "entity").map((s) => s.id);
+  const anchor = useRef<number | null>(null);
+  const drag = useRef<{ start: number; moved: boolean } | null>(null);
+  const skipClick = useRef(false);
+
+  const inListOrder = (ids: number[]) => [...ids].sort((a, b) => entityOrder.indexOf(a) - entityOrder.indexOf(b));
+  const rangeBetween = (from: number, to: number) => {
+    const [a, b] = [entityOrder.indexOf(from), entityOrder.indexOf(to)];
+    if (a < 0 || b < 0) return [to];
+    return entityOrder.slice(Math.min(a, b), Math.max(a, b) + 1);
+  };
+  /** One entry opens on its own; two or more show together. */
+  const pick = (ids: number[]) => {
+    if (ids.length === 1) props.onSelect(ids[0]!);
+    else props.onMultiChange(ids);
+  };
+
+  function clickEntity(e: ReactMouseEvent, id: number) {
+    if (skipClick.current) {
+      // The end of a drag, not a click.
+      skipClick.current = false;
+      return;
+    }
+    const single = props.selected?.kind === "entity" ? props.selected.id : null;
+    if (e.shiftKey) {
+      const from = anchor.current ?? single;
+      pick(from !== null ? rangeBetween(from, id) : [id]);
+      return;
+    }
+    if (e.metaKey || e.ctrlKey) {
+      const base = props.multi.length > 1 ? props.multi : single !== null ? [single] : [];
+      anchor.current = id;
+      pick(inListOrder(base.includes(id) ? base.filter((x) => x !== id) : [...base, id]));
+      return;
+    }
+    anchor.current = id;
+    props.onSelect(id);
+  }
+
+  // A drag ends wherever the button is let go, even outside the list.
+  useEffect(() => {
+    const onUp = () => {
+      if (drag.current?.moved) {
+        // The click that may follow the release isn't a new pick.
+        skipClick.current = true;
+        window.setTimeout(() => (skipClick.current = false), 0);
+      }
+      drag.current = null;
+    };
+    window.addEventListener("pointerup", onUp);
+    return () => window.removeEventListener("pointerup", onUp);
+  }, []);
+
+  // Escape lets go of a multiple selection.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && props.multi.length > 1 && !shortcutBlocked(e)) props.onMultiChange([]);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
+
+  const isPicked = (id: number) =>
+    props.multi.length > 1 ? multiSet.has(id) : props.selected?.kind === "entity" && props.selected.id === id;
+
   const renderEntity = (entity: EntityListItem, nested = false) => (
     <li key={entity.id}>
       <button
         data-nav={navKey({ kind: "entity", id: entity.id })}
-        className={`entity-row${nested ? " entity-row--nested" : ""}${props.selected?.kind === "entity" && props.selected.id === entity.id ? " entity-row--selected" : ""}`}
-        onClick={() => props.onSelect(entity.id)}
+        className={`entity-row${nested ? " entity-row--nested" : ""}${isPicked(entity.id) ? " entity-row--selected" : ""}`}
+        aria-pressed={props.multi.length > 1 ? multiSet.has(entity.id) : undefined}
+        onPointerDown={(e) => {
+          if (e.button === 0 && !e.shiftKey && !e.metaKey && !e.ctrlKey) drag.current = { start: entity.id, moved: false };
+        }}
+        onPointerEnter={(e) => {
+          const d = drag.current;
+          if (!d || (e.buttons & 1) === 0 || (d.start === entity.id && !d.moved)) return;
+          d.moved = true;
+          anchor.current = d.start;
+          pick(rangeBetween(d.start, entity.id));
+        }}
+        onClick={(e) => clickEntity(e, entity.id)}
       >
         <span className="entity-row__name">
           <Highlight text={entity.name} query={searching ? props.query : ""} />
@@ -318,6 +386,11 @@ export function EntityList(props: {
         {entity.possible_duplicate_of !== null && (
           <span className="badge badge--warn" title="Possible duplicate">
             dup?
+          </span>
+        )}
+        {entity.has_draft === 1 && (
+          <span className="badge badge--draft" title="Has an unsaved description (a draft). Open it and press Cmd+S to save.">
+            draft
           </span>
         )}
         {entity.has_description === 1 && (
@@ -385,36 +458,43 @@ export function EntityList(props: {
             {data.entities.length} of {data.viewCounts[view]} {props.categoryLabel.toLowerCase()} match “{props.query.trim()}”.
           </p>
         )}
-        {batch?.running ? (
-          <p className="banner" aria-live="polite">
-            Searching for images: {batch.done + batch.failed + batch.skipped} of {batch.total}
-            {batch.current ? ` (now: ${batch.current})` : ""}
-          </p>
-        ) : batch ? (
-          <p className="banner banner--ok" aria-live="polite">
-            Image search finished: {batch.done} searched
-            {batch.skipped ? `, ${batch.skipped} skipped (no description or notes)` : ""}
-            {batch.failed ? `, ${batch.failed} failed (${batch.errors.slice(0, 2).join("; ")})` : ""}. Open an entry to review its results.{" "}
-            <button className="link-button" onClick={() => setBatch(null)}>
-              Dismiss
+        {/* The batch buttons share a row when there's room, and wrap when there isn't. */}
+        <div className="list-actions">
+          {batch?.running ? (
+            <p className="banner" aria-live="polite">
+              Searching for images: {batch.done + batch.failed + batch.skipped} of {batch.total}
+              {batch.current ? ` (now: ${batch.current})` : ""}
+            </p>
+          ) : batch ? (
+            <p className="banner banner--ok" aria-live="polite">
+              Image search finished: {batch.done} searched
+              {batch.skipped ? `, ${batch.skipped} skipped (nothing to search from)` : ""}
+              {batch.failed ? `, ${batch.failed} failed (${batch.errors.slice(0, 2).join("; ")})` : ""}. Open an entry to review its results.{" "}
+              <button className="link-button" onClick={props.onDismissBatch}>
+                Dismiss
+              </button>
+            </p>
+          ) : (
+            needingImages.length > 1 && (
+              <button
+                className="secondary"
+                title="Search for images for each entry here that has none yet. You'll see the cost first; results wait on each entry."
+                onClick={startBatch}
+              >
+                Find images for {needingImages.length} {searching ? "matching " : ""}without images
+              </button>
+            )
+          )}
+          {unreviewed.length > 1 && (
+            <button
+              className="secondary action action--ok"
+              title="Clear the new badges in this list at once (one at a time: press R)"
+              onClick={markAllReviewed}
+            >
+              <ReviewedIcon /> Mark {unreviewed.length} new {searching ? "matching " : ""}as reviewed
             </button>
-          </p>
-        ) : (
-          needingImages.length > 1 && (
-            <button className="secondary batch-button" onClick={startBatch}>
-              Find images for {needingImages.length} {searching ? "matching " : ""}without images
-            </button>
-          )
-        )}
-        {unreviewed.length > 1 && (
-          <button
-            className="secondary action action--ok batch-button"
-            title="Clear the new badges in this list at once. One entry at a time: open it and press R."
-            onClick={markAllReviewed}
-          >
-            <ReviewedIcon /> Mark {unreviewed.length} new {searching ? "matching " : ""}as reviewed
-          </button>
-        )}
+          )}
+        </div>
         {data && data.entities.length > 0 && (
           <div className="csv-tools">
             <span className="detail-label">Descriptions:</span>
@@ -426,7 +506,11 @@ export function EntityList(props: {
             >
               Export CSV
             </a>
-            <button className="link-button" onClick={() => setImporting(true)}>
+            <button
+              className="link-button"
+              title="Read filled-in descriptions back from a CSV. You'll see what would change before anything is saved."
+              onClick={() => setImporting(true)}
+            >
               Import CSV
             </button>
           </div>

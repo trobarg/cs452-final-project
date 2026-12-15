@@ -18,10 +18,18 @@ function docNotes(entity: EntityDetailData): string[] {
   return [...new Set(entity.mentions.filter((m) => !m.removed).map((m) => m.appearance_notes).filter(Boolean))];
 }
 
-/** What the description box starts with: the saved description, or the doc's notes as a draft. */
-function startingDescription(entity: EntityDetailData): string {
+/** The saved description, or the doc's notes as a starting point when there isn't one. */
+function savedDescription(entity: EntityDetailData): string {
   return entity.description || docNotes(entity).join("; ");
 }
+
+/** What the description box starts with: an unsaved draft if there is one, else the saved description. */
+function startingDescription(entity: EntityDetailData): string {
+  return entity.draft ?? savedDescription(entity);
+}
+
+/** How long typing pauses before the draft is stored. */
+export const DRAFT_SAVE_DELAY_MS = 600;
 
 /** Shows the paragraph with the entity's name highlighted where the doc uses it. */
 function Excerpt(props: { mention: MentionDetail }) {
@@ -71,6 +79,44 @@ export function EntityDetail(props: {
   wanted.current = props.entityId;
   const sectionRef = useRef<HTMLElement>(null);
 
+  // Typing in the description box keeps a draft on the server (a pause in
+  // typing stores it), so unsaved text survives moving to another entry or
+  // reloading. Save description (or Cmd+S) saves it for real; Discard drops it.
+  const pendingDraft = useRef<{ entityId: number; text: string; timer: number } | null>(null);
+  const storeDraft = (entityId: number, text: string) => {
+    api
+      .setDraft(entityId, text)
+      .then(({ draft }) => {
+        const had = entity?.id === entityId ? entity.draft !== null : null;
+        setEntity((e) => (e && e.id === entityId ? { ...e, draft, has_draft: draft === null ? 0 : 1 } : e));
+        // Refresh the list only when its draft badge appears or goes away.
+        if (had !== (draft !== null)) props.onChanged();
+      })
+      .catch((err: Error) => setError(`Couldn't keep the draft: ${err.message}`));
+  };
+  const flushDraft = () => {
+    const pending = pendingDraft.current;
+    if (!pending) return;
+    window.clearTimeout(pending.timer);
+    pendingDraft.current = null;
+    storeDraft(pending.entityId, pending.text);
+  };
+  const cancelDraft = () => {
+    if (pendingDraft.current) window.clearTimeout(pendingDraft.current.timer);
+    pendingDraft.current = null;
+  };
+  const typeDescription = (text: string) => {
+    setDescription(text);
+    if (!entity) return;
+    cancelDraft();
+    const entityId = entity.id;
+    pendingDraft.current = { entityId, text, timer: window.setTimeout(flushDraft, DRAFT_SAVE_DELAY_MS) };
+  };
+  // Store a draft still waiting when moving to another entry or leaving the view.
+  const flushRef = useRef(flushDraft);
+  flushRef.current = flushDraft;
+  useEffect(() => () => flushRef.current(), [props.entityId]);
+
   useEffect(() => {
     let cancelled = false;
     setError(null);
@@ -112,6 +158,20 @@ export function EntityDetail(props: {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "r" && !shortcutBlocked(e)) markReviewedKey.current();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  // Cmd+S (Ctrl+S elsewhere) saves the description, even while typing in it.
+  // It never opens the browser's Save Page dialog while an entry is open.
+  const saveDescriptionKey = useRef<() => void>(() => {});
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== "s") return;
+      if (document.querySelector('[aria-modal="true"]')) return;
+      e.preventDefault();
+      saveDescriptionKey.current();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -173,8 +233,26 @@ export function EntityDetail(props: {
       await reload();
     });
 
-  const save = (changes: EntityChanges) =>
-    run(async () => apply(await api.updateEntity(entity.id, changes), changes.description !== undefined));
+  const save = (changes: EntityChanges) => {
+    // Saving the description also clears its draft, so a draft write still waiting mustn't follow it.
+    if (changes.description !== undefined) cancelDraft();
+    return run(async () => apply(await api.updateEntity(entity.id, changes), changes.description !== undefined));
+  };
+
+  const discardDescription = () => {
+    cancelDraft();
+    setDescription(savedDescription(entity));
+    if (entity.draft !== null) {
+      run(async () => {
+        await api.discardDraft(entity.id);
+        setEntity((e) => (e && e.id === entity.id ? { ...e, draft: null, has_draft: 0 } : e));
+      });
+    }
+  };
+
+  saveDescriptionKey.current = () => {
+    if (entity.id === props.entityId && description.trim() !== entity.description && !saving) save({ description });
+  };
 
   markReviewedKey.current = () => {
     // Not while another entry is still loading in, or a change is being saved.
@@ -263,18 +341,24 @@ export function EntityDetail(props: {
             <button
               className="secondary action action--ok"
               disabled={saving}
-              title="Shortcut: R. Up and Down move to the next entry."
+              title="Clear the new badge (shortcut: R)"
               onClick={() => save({ status: "active" })}
             >
               <ReviewedIcon /> Mark reviewed
             </button>
           )}
-          <button className="secondary action" disabled={saving} onClick={() => setMerging((open) => !open)}>
+          <button
+            className="secondary action"
+            disabled={saving}
+            title="This is the same thing as another entry: fold it into that one"
+            onClick={() => setMerging((open) => !open)}
+          >
             <MergeIcon /> Merge into…
           </button>
           <button
             className="secondary action"
             disabled={saving}
+            title="Group this with other versions of the same thing (another age, form or season)"
             onClick={() => {
               setGroupLabel(entity.group?.label ?? "");
               setGrouping((open) => !open);
@@ -283,21 +367,36 @@ export function EntityDetail(props: {
             <GroupIcon /> Versions…
           </button>
           {isPlace && (
-            <button className="secondary action" disabled={saving} onClick={() => setLinking((open) => !open)}>
+            <button
+              className="secondary action"
+              disabled={saving}
+              title={entity.category === "scene" ? "Link a battlemap used in this scene" : "Link the scene this battlemap belongs to"}
+              onClick={() => setLinking((open) => !open)}
+            >
               <LinkIcon /> Link {otherKind}…
             </button>
           )}
           {entity.status === "dismissed" ? (
-            <button className="secondary action" disabled={saving} onClick={() => save({ status: "active" })}>
+            <button className="secondary action" disabled={saving} title="Bring this entry back into the list" onClick={() => save({ status: "active" })}>
               <RestoreIcon /> Restore
             </button>
           ) : (
-            <button className="secondary action action--faint-danger" disabled={saving} onClick={() => save({ status: "dismissed" })}>
+            <button
+              className="secondary action action--faint-danger"
+              disabled={saving}
+              title="Hide this entry. New mentions still attach to it, so it won't come back."
+              onClick={() => save({ status: "dismissed" })}
+            >
               <DismissIcon /> Dismiss
             </button>
           )}
           {canDelete && (
-            <button className="secondary action danger" disabled={saving} onClick={remove}>
+            <button
+              className="secondary action danger"
+              disabled={saving}
+              title="Delete for good, with its names, mentions, links and images. This can't be undone."
+              onClick={remove}
+            >
               <TrashIcon /> Delete
             </button>
           )}
@@ -552,12 +651,15 @@ export function EntityDetail(props: {
 
       <h3>Description</h3>
       {isDraftFromDoc && <p className="hint">Pre-filled from the doc and not saved yet. Use it as is, or edit it first.</p>}
+      {!isDraftFromDoc && descriptionChanged && (
+        <p className="hint">Draft, not saved yet. It's kept while you look at other entries; Cmd+S or Save description saves it.</p>
+      )}
       {!isDraftFromDoc && notes.length > 0 && (
         <p className="hint">
           From the doc: {notes.join("; ")}{" "}
           <button
             className="link-button"
-            onClick={() => setDescription((d) => (d.trim() ? `${d.trim()}\n${notes.join("; ")}` : notes.join("; ")))}
+            onClick={() => typeDescription(description.trim() ? `${description.trim()}\n${notes.join("; ")}` : notes.join("; "))}
           >
             Add to description
           </button>
@@ -568,14 +670,14 @@ export function EntityDetail(props: {
         rows={5}
         placeholder="Describe how this should look. Image searches use this text."
         value={description}
-        onChange={(e) => setDescription(e.target.value)}
+        onChange={(e) => typeDescription(e.target.value)}
       />
       <div className="detail-actions">
-        <button disabled={saving || !descriptionChanged} onClick={() => save({ description })}>
+        <button disabled={saving || !descriptionChanged} title="Shortcut: Cmd+S" onClick={() => save({ description })}>
           {saving ? "Saving…" : "Save description"}
         </button>
         {descriptionChanged && !isDraftFromDoc && (
-          <button className="secondary" onClick={() => setDescription(startingDescription(entity))}>
+          <button className="secondary" onClick={discardDescription}>
             Discard changes
           </button>
         )}

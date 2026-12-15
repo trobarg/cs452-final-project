@@ -167,6 +167,8 @@ export interface EntityListItem {
   image_count: number;
   created_at: string;
   alias_text: string | null;
+  /** 1 when the entry has an unsaved description (a draft). */
+  has_draft: number;
   /** Present on search results: where the search text was found. */
   match?: SearchMatch;
 }
@@ -199,9 +201,20 @@ export interface MentionDetail {
   removed: number;
 }
 
+/** One entry in the multi-selection view. */
+export interface EntitySummary extends EntityListItem {
+  description: string;
+  draft: string | null;
+  notes: string[];
+  /** Up to four kept images, oldest first. */
+  image_ids: number[];
+}
+
 export interface EntityDetail extends EntityListItem {
   campaign_id: number;
   description: string;
+  /** An unsaved description: typed earlier, or staged from a CSV import. */
+  draft: string | null;
   updated_at: string;
   aliases: string[];
   mentions: MentionDetail[];
@@ -236,6 +249,7 @@ export interface GroupDetail extends GroupInfo {
     live_mention_count: number;
     is_orphaned: number;
     image_count: number;
+    draft: string | null;
     notes: string[];
   }[];
   links: {
@@ -357,14 +371,21 @@ export const api = {
   /** Marks the given entries reviewed; only ones that are still new change. */
   markReviewed: (campaignId: number, entityIds: number[]) =>
     post<{ updated: number }>(`/api/campaigns/${campaignId}/mark-reviewed`, { entityIds }),
+  /** Dismisses the given entries, or restores the dismissed ones among them (one undo step). */
+  setStatusMany: (campaignId: number, entityIds: number[], action: "dismiss" | "restore") =>
+    post<{ updated: number }>(`/api/campaigns/${campaignId}/${action}`, { entityIds }),
+  /** A short summary of each entry, for a selection of several. */
+  entitySummaries: (campaignId: number, entityIds: number[]) =>
+    post<EntitySummary[]>(`/api/campaigns/${campaignId}/entity-summaries`, { entityIds }),
   keepCandidate: (candidateId: number) =>
     post<{ image: KeptImage; usedPreview: boolean }>(`/api/candidates/${candidateId}/keep`),
   decideCandidate: (candidateId: number, decision: "rejected" | "pending") =>
     post<ImageCandidate>(`/api/candidates/${candidateId}/decision`, { decision }),
   deleteImage: (imageId: number) => request<null>(`/api/images/${imageId}`, { method: "DELETE" }),
   imageFileUrl: (imageId: number) => `/api/images/${imageId}/file`,
-  startBatchSearch: (campaignId: number, entityIds: number[]) =>
-    post<BatchStatus>(`/api/campaigns/${campaignId}/image-search-batch`, { entityIds }),
+  /** By default an entry's draft is used and the doc's notes aren't (server/src/images/images.ts). */
+  startBatchSearch: (campaignId: number, entityIds: number[], options: { useDrafts: boolean; useDocNotes: boolean }) =>
+    post<BatchStatus>(`/api/campaigns/${campaignId}/image-search-batch`, { entityIds, ...options }),
   batchStatus: (batchId: number) => request<BatchStatus>(`/api/image-search-batch/${batchId}`),
 
   campaignSettings: (campaignId: number) => request<CampaignSettings>(`/api/campaigns/${campaignId}/settings`),
@@ -378,9 +399,19 @@ export const api = {
   /** A link that downloads the tab's descriptions as CSV (same view and search as the list). */
   descriptionsCsvUrl: (campaignId: number, category: Category, view: EntityView, query: string) =>
     `/api/campaigns/${campaignId}/descriptions.csv?category=${category}&view=${view}&q=${encodeURIComponent(query)}`,
-  /** Without `apply`, only previews what the file would change. */
-  importDescriptions: (campaignId: number, csv: string, apply: boolean) =>
-    post<ImportReport>(`/api/campaigns/${campaignId}/descriptions/import${apply ? "?apply=true" : ""}`, { csv }),
+  /**
+   * Without `apply`, only previews what the file would change. Applying either
+   * saves the descriptions or, with `stage`, keeps them as drafts to review.
+   */
+  importDescriptions: (campaignId: number, csv: string, apply: boolean, stage = false) =>
+    post<ImportReport>(
+      `/api/campaigns/${campaignId}/descriptions/import${apply ? `?apply=true${stage ? "&stage=true" : ""}` : ""}`,
+      { csv },
+    ),
+  /** Keeps an unsaved description; text matching the saved one clears the draft. */
+  setDraft: (entityId: number, text: string) =>
+    request<{ draft: string | null }>(`/api/entities/${entityId}/draft`, { method: "PUT", body: JSON.stringify({ text }) }),
+  discardDraft: (entityId: number) => request<null>(`/api/entities/${entityId}/draft`, { method: "DELETE" }),
 
   listDocuments: (campaignId: number) => request<DocumentSummary[]>(`/api/campaigns/${campaignId}/documents`),
   addDocument: (campaignId: number, url: string) =>

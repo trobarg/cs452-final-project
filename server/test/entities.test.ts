@@ -133,7 +133,25 @@ describe("EntityService", () => {
     assert.deepEqual(service.markReviewed(campaignId, [fresh]), { updated: 0 });
   });
 
-  test("recategorizing works for a free entry and explains why it can't for grouped or linked ones", () => {
+  test("a selection can be dismissed and restored at once, and summarized", () => {
+    const khorda = entity("portrait", "Khorda Bloodfist", { mentionIn: 0 });
+    const adoras = entity("scene", "Adoras", { mentionIn: 1, status: "active" });
+    const guard = entity("portrait", "Background Guard", { status: "dismissed" });
+    db.prepare("INSERT INTO description_draft (entity_id, text) VALUES (?, 'draft')").run(khorda);
+
+    const summaries = service.summaries(campaignId, [adoras, khorda, 9999]);
+    assert.deepEqual(summaries.map((s) => [s.id, s.draft, s.notes, s.image_ids]), [
+      [adoras, null, [], []],
+      [khorda, "draft", ["female half-orc"], []],
+    ]);
+
+    assert.deepEqual(service.setStatusMany(campaignId, [khorda, adoras, guard], "dismiss"), { updated: 2 });
+    assert.deepEqual(service.setStatusMany(campaignId, [khorda, guard], "restore"), { updated: 2 });
+    const status = (id: number) => db.prepare("SELECT status FROM entity WHERE id = ?").pluck().get(id);
+    assert.deepEqual([status(khorda), status(adoras), status(guard)], ["active", "dismissed", "active"]);
+  });
+
+    test("recategorizing works for a free entry and explains why it can't for grouped or linked ones", () => {
     const angie = entity("creature", "Angie the Annis Hag", { mentionIn: 0 });
     assert.equal(service.update(angie, { category: "portrait" }).category, "portrait");
 
@@ -529,11 +547,12 @@ describe("EntityService", () => {
   });
 
   test("the overview counts progress and lists what needs attention", () => {
-    const khorda = entity("portrait", "Khorda Bloodfist", { mentionIn: 0 }); // has doc notes: ready for images
+    const khorda = entity("portrait", "Khorda Bloodfist", { mentionIn: 0 }); // has a draft: ready for images
+    db.prepare("INSERT INTO description_draft (entity_id, text) VALUES (?, 'Scarred half-orc')").run(khorda);
     const curtis = entity("portrait", "Curtis Aberdee", { mentionIn: 1, status: "active" });
     db.prepare("UPDATE entity SET description = 'Young wizard' WHERE id = ?").run(curtis);
     insertId("INSERT INTO image (entity_id, file_path, sha256, mime_type, exported_path) VALUES (?, 'images/x.png', 'abc', 'image/png', '/f/x.png')", curtis);
-    const plain = entity("portrait", "Background NPC", { mentionIn: 1 }); // no notes, no description
+    const plain = entity("portrait", "Background NPC", { mentionIn: 1 }); // no draft, no description
     const orphan = entity("scene", "Cut Location");
     const lucy = entity("portrait", "Lucy", { mentionIn: 1 });
     const construct = entity("portrait", "Final exam construct", { mentionIn: 1 });
@@ -549,6 +568,9 @@ describe("EntityService", () => {
     assert.deepEqual(overview.attention.orphaned.map((o) => o.id), [orphan]);
     assert.deepEqual(overview.attention.readyForImages.map((r) => r.id), [khorda]);
     assert.ok(!overview.attention.readyForImages.some((r) => r.id === plain));
+    // Notes pulled from the doc alone don't make an entry ready: batch searches skip them by default.
+    const notesOnly = entity("creature", "Sea hag", { mentionIn: 0 });
+    assert.ok(!service.overview(campaignId).attention.readyForImages.some((r) => r.id === notesOnly));
     assert.deepEqual(overview.docs.map((d) => d.title), ["Myridia"]);
     // Every mentioned entry that isn't dismissed, and all of them only in this one doc.
     assert.deepEqual([overview.docs[0]!.entries, overview.docs[0]!.entries_only_here], [5, 5]);

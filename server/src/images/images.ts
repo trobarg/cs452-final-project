@@ -337,10 +337,20 @@ export class ImageService {
 
   /**
    * Starts searching for several entries, one after another, in the
-   * background. Entries with no description and no doc notes are skipped:
-   * there's nothing to search for yet. Returns at once with a status to poll.
+   * background. Returns at once with a status to poll.
+   *
+   * What each search is based on, in order: the entry's unsaved draft (unless
+   * `useDrafts` is false), its saved description, and, only with
+   * `useDocNotes`, the appearance notes pulled from the doc. An entry with none
+   * of these is skipped: there's nothing to search for yet.
    */
-  startBatch(campaignId: number, entityIds: number[]): BatchStatus {
+  startBatch(
+    campaignId: number,
+    entityIds: number[],
+    options: { useDrafts?: boolean; useDocNotes?: boolean } = {},
+  ): BatchStatus {
+    const useDrafts = options.useDrafts ?? true;
+    const useDocNotes = options.useDocNotes ?? false;
     if (!this.searchEnabled) throw conflict("Image search isn't set up: add BRAVE_API_KEY to .env and restart the app.");
     if (!this.queries) throw conflict("Batch search needs ANTHROPIC_API_KEY in .env to write queries.");
     if ([...this.batches.values()].some((b) => b.running)) throw conflict("A batch search is already running.");
@@ -361,12 +371,16 @@ export class ImageService {
       for (const entity of entities) {
         status.current = entity.name;
         const entry = this.requireEntity(entity.id);
-        if (!entry.description && this.docNotes(entity.id).length === 0) {
+        const draft = useDrafts
+          ? ((this.db.prepare("SELECT text FROM description_draft WHERE entity_id = ?").pluck().get(entity.id) as string | undefined) ?? "")
+          : "";
+        const text = draft.trim() || entry.description || (useDocNotes ? this.docNotes(entity.id).join("; ") : "");
+        if (!text) {
           status.skipped++;
           continue;
         }
         try {
-          await this.search(entity.id);
+          await this.search(entity.id, { description: text });
           status.done++;
         } catch (err) {
           status.failed++;

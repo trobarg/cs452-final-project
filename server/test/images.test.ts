@@ -220,12 +220,33 @@ describe("ImageService", () => {
     const blank = Number(db.prepare("INSERT INTO entity (campaign_id, category, name, origin) VALUES (?, 'portrait', 'Mystery NPC', 'manual')").run(campaignId).lastInsertRowid);
     brave.results = { q1: [found("brave", "a")] };
 
-    const started = service.startBatch(campaignId, [entityId, blank]);
+    const started = service.startBatch(campaignId, [entityId, blank], { useDocNotes: true });
     assert.equal(started.total, 2);
     while (service.batchStatus(started.id).running) await new Promise((resolve) => setImmediate(resolve));
     const finished = service.batchStatus(started.id);
     assert.deepEqual([finished.done, finished.skipped, finished.failed, finished.current], [1, 1, 0, null]);
     assert.equal(service.forEntity(entityId).searches.length, 1);
+  });
+
+  test("by default a batch search uses drafts but not the doc's notes; each can be switched", async () => {
+    const campaignId = db.prepare("SELECT campaign_id FROM entity WHERE id = ?").pluck().get(entityId) as number;
+    const drafted = Number(db.prepare("INSERT INTO entity (campaign_id, category, name, origin, description) VALUES (?, 'portrait', 'Lucy', 'manual', 'saved text')").run(campaignId).lastInsertRowid);
+    db.prepare("INSERT INTO description_draft (entity_id, text) VALUES (?, 'draft text')").run(drafted);
+    const finish = async (id: number) => {
+      while (service.batchStatus(id).running) await new Promise((resolve) => setImmediate(resolve));
+      return service.batchStatus(id);
+    };
+    const basis = (id: number) => service.forEntity(id).searches[0]?.description_snapshot;
+
+    // Khorda only has notes from the doc, so the default skips it; Lucy's draft wins over her saved text.
+    const defaults = await finish(service.startBatch(campaignId, [entityId, drafted]).id);
+    assert.deepEqual([defaults.done, defaults.skipped], [1, 1]);
+    assert.equal(basis(drafted), "draft text");
+
+    const switched = await finish(service.startBatch(campaignId, [entityId, drafted], { useDrafts: false, useDocNotes: true }).id);
+    assert.deepEqual([switched.done, switched.skipped], [2, 0]);
+    assert.equal(basis(drafted), "saved text");
+    assert.equal(basis(entityId), "female half-orc");
   });
 });
 

@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type SyntheticEvent } from "react";
-import { api, type Campaign, type Category, type DocumentSummary, type GoogleStatus, type SyncResult, type TabCounts } from "./api.ts";
+import { api, type BatchStatus, type Campaign, type Category, type DocumentSummary, type GoogleStatus, type SyncResult, type TabCounts } from "./api.ts";
 import { CampaignSettings } from "./CampaignSettings.tsx";
 import { DocsPanel } from "./DocsPanel.tsx";
-import { DEFAULT_AUTO_SYNC_MINUTES, ACTIVE_PAUSED_HELP, docStatus, isActive, latest, plural, shortWhen } from "./docStatus.ts";
+import { DEFAULT_AUTO_SYNC_MINUTES, activePausedHelp, docStatus, isActive, latest, plural, shortWhen } from "./docStatus.ts";
 import { EntityDetail } from "./EntityDetail.tsx";
 import { EntityList, type Selection } from "./EntityList.tsx";
 import { GroupDetail } from "./GroupDetail.tsx";
@@ -12,6 +12,9 @@ import { Modal, ModalHeader } from "./Modal.tsx";
 import { Overview } from "./Overview.tsx";
 import { SplitPanes } from "./Splitter.tsx";
 import { SyncButton } from "./SyncButton.tsx";
+import { BatchSearchDialog } from "./BatchSearchDialog.tsx";
+import { MultiDetail } from "./MultiDetail.tsx";
+import { Toast } from "./Toast.tsx";
 
 const TABS: { id: Category; label: string }[] = [
   { id: "portrait", label: "Portraits" },
@@ -41,23 +44,38 @@ export function App() {
   // The overview replaces the detail pane until something is opened; the title brings it back.
   const [showOverview, setShowOverview] = useState(true);
   const selected = showOverview ? null : (selections[tab] ?? null);
+  // Several entries picked together in the list (EntityList); the detail pane
+  // then summarizes them (MultiDetail). Opening anything else ends it.
+  const [multi, setMulti] = useState<number[]>([]);
+  const changeMulti = (entityIds: number[]) => {
+    setMulti(entityIds);
+    if (entityIds.length > 1) setShowOverview(false);
+  };
 
   /** Sets what's open on a tab (the current one by default) and shows it. */
   const select = useCallback(
     (selection: Selection | null, category?: Category) => {
       const target = category ?? tab;
       setSelections((current) => ({ ...current, [target]: selection }));
+      setMulti([]);
       if (selection) setShowOverview(false);
     },
     [tab],
   );
+
+  // The batch image search running or last finished, wherever it was started
+  // (a tab's list, the overview, a selection). Starting one asks first.
+  const [batch, setBatch] = useState<BatchStatus | null>(null);
+  const [batchRequest, setBatchRequest] = useState<{ entityIds: number[]; what: string } | null>(null);
+  const findImages = (entityIds: number[], what: string) => setBatchRequest({ entityIds, what });
   const [creatingCampaign, setCreatingCampaign] = useState(false);
   const [tabCounts, setTabCounts] = useState<TabCounts | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
   const [apiStatus, setApiStatus] = useState<"checking" | "ok" | "down">("checking");
   const [error, setError] = useState<string | null>(null);
-  /** What the last undo or redo did. */
-  const [notice, setNotice] = useState<string | null>(null);
+  /** What the last undo or redo did, shown as a toast (the id restarts it for a repeat). */
+  const [notice, setNotice] = useState<{ id: number; text: string } | null>(null);
+  const showNotice = (text: string) => setNotice((n) => ({ id: (n?.id ?? 0) + 1, text }));
   const undoing = useRef(false);
   const [docsOpen, setDocsOpen] = useState(false);
   const [adding, setAdding] = useState(false);
@@ -127,6 +145,8 @@ export function App() {
     if (campaignId === null) return;
     // A different campaign starts fresh, on its overview.
     setSelections({});
+    setMulti([]);
+    setBatch(null);
     setShowOverview(true);
     setLastCheck(null);
     setLastSyncAt(null);
@@ -182,17 +202,22 @@ export function App() {
   const liveDocs = (docs ?? []).filter((d) => d.state !== "removed");
   const status = docStatus(liveDocs);
   const lastUpdated = latest(liveDocs.map((d) => d.last_updated_at));
-  const found = lastCheck ? ` The last check found ${lastCheck.found}.` : "";
-  const received = ` Last update received: ${lastUpdated ? shortWhen(lastUpdated) : "never"}.`;
-  const autoSync = hasActive
-    ? ` Active docs auto-sync every ${plural(autoSyncMinutes, "minute")} after the latest sync (set in campaign settings)` +
-      (nextAutoSync ? `; next at ${shortWhen(new Date(nextAutoSync).toISOString())}.` : ".")
-    : " Auto-sync is off while every doc is paused.";
+  // Tooltips are a few short lines rather than one long sentence, and each
+  // note only explains itself.
+  const autoSyncLine = hasActive
+    ? `Auto-sync: every ${plural(autoSyncMinutes, "minute")}` +
+      (nextAutoSync ? `, next at ${shortWhen(new Date(nextAutoSync).toISOString())}` : "") +
+      " (change it in Docs)"
+    : "Auto-sync is off: all docs currently paused.";
+  const checkLines = [
+    lastCheck ? `Last check found ${lastCheck.found}.` : null,
+    `Last update received: ${lastUpdated ? shortWhen(lastUpdated) : "never"}.`,
+  ].filter(Boolean);
   const notes: { text: string; title: string }[] = [];
   if (docs !== null) {
     notes.push({
       text: status.countText,
-      title: status.tracked === 0 ? "Add a doc in Docs to start syncing." : ACTIVE_PAUSED_HELP + autoSync,
+      title: status.tracked === 0 ? "Add a doc in Docs to start syncing." : (hasActive ? [activePausedHelp(liveDocs), autoSyncLine] : [autoSyncLine, activePausedHelp(liveDocs)]).join("\n"),
     });
     if (status.tracked > 0) {
       notes.push({
@@ -201,16 +226,13 @@ export function App() {
           : liveDocs.some((d) => d.last_synced_at)
             ? "Not every doc synced yet"
             : "Not synced yet",
-        title:
-          (status.allSynced
-            ? "Every doc, active and paused, was in sync with the app as of then."
-            : "Some doc hasn't synced successfully yet.") + found + received + autoSync,
+        title: [status.allSynced ? `Every doc, active and paused, was in sync as of ${shortWhen(status.allSynced)}.` : "Some doc hasn't synced successfully yet.", ...checkLines].join("\n"),
       });
     }
     if (status.active > 0 && status.paused > 0) {
       notes.push({
         text: status.activeSynced ? `Active docs in sync as of ${shortWhen(status.activeSynced)}` : "Active docs not all synced yet",
-        title: "Every active doc was in sync with the app as of then." + found + autoSync,
+        title: status.activeSynced ? `Every active doc was in sync as of ${shortWhen(status.activeSynced)}.` : "Some active doc hasn't synced successfully yet.",
       });
     }
   }
@@ -222,8 +244,25 @@ export function App() {
   /** Shows a tab with whatever was last open on it, as clicking the tab does. */
   const showTab = (category: Category) => {
     setTab(category);
+    setMulti([]);
     setShowOverview(false);
   };
+
+  // While a batch search runs, check on it every couple of seconds, and
+  // refresh everything when it finishes so new results show up.
+  useEffect(() => {
+    if (!batch?.running) return;
+    const timer = window.setInterval(() => {
+      api
+        .batchStatus(batch.id)
+        .then((next) => {
+          setBatch(next);
+          if (!next.running) refresh();
+        })
+        .catch(() => setBatch(null));
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [batch?.id, batch?.running, refresh]);
 
   // Left and Right switch between the tabs, wrapping around at either end.
   useEffect(() => {
@@ -259,7 +298,7 @@ export function App() {
       try {
         const result = redo ? await api.redo(campaignId) : await api.undo(campaignId);
         setError(null);
-        setNotice(
+        showNotice(
           result.status === "done"
             ? `${redo ? "Redid" : "Undid"}: ${result.label}`
             : result.status === "nothing"
@@ -316,7 +355,14 @@ export function App() {
       <header className="toolbar">
         <h1>
           {/* The title goes back to the campaign overview. */}
-          <button className="title-button" title="Campaign overview" onClick={() => setShowOverview(true)}>
+          <button
+            className="title-button"
+            title="Campaign overview"
+            onClick={() => {
+              setMulti([]);
+              setShowOverview(true);
+            }}
+          >
             Campaign Image Finder
           </button>
         </h1>
@@ -329,7 +375,7 @@ export function App() {
               style={
                 {
                   // Enough for the open campaign's name (capped at 16 characters), plus the menu's arrow and padding.
-                  "--campaign-menu-min": `calc(${Math.min(campaign?.name.length ?? 8, 16)}ch + 2.75rem)`,
+                  "--campaign-menu-min": `calc(${Math.min(campaign?.name.length ?? 8, 16)}ch + 3rem)`,
                 } as CSSProperties
               }
             >
@@ -364,7 +410,11 @@ export function App() {
         )}
         {campaign && (
           <>
-            <button className="secondary with-icon toolbar-button" onClick={() => setDocsOpen(true)}>
+            <button
+              className="secondary with-icon toolbar-button"
+              title="This campaign's Google Docs: add, pause or remove them, and set how often they auto-sync"
+              onClick={() => setDocsOpen(true)}
+            >
               <DocIcon /> Docs
             </button>
             <SyncButton
@@ -373,7 +423,7 @@ export function App() {
               paused={status.paused}
               onSync={(includePaused) => sync(false, includePaused)}
             />
-            <button className="secondary with-icon toolbar-button" onClick={() => setAdding(true)}>
+            <button className="secondary with-icon toolbar-button" title="Add an entry or a group by hand" onClick={() => setAdding(true)}>
               <PlusIcon /> Add entry
             </button>
             {/* The notes sit side by side, separated by dots, and stack when the toolbar
@@ -412,14 +462,7 @@ export function App() {
           </button>
         </p>
       )}
-      {notice && (
-        <p className="banner" aria-live="polite">
-          {notice}{" "}
-          <button className="link-button" onClick={() => setNotice(null)}>
-            Dismiss
-          </button>
-        </p>
-      )}
+      {notice && <Toast key={notice.id} message={notice.text} onDone={() => setNotice(null)} />}
 
       {campaign ? (
         <>
@@ -434,7 +477,11 @@ export function App() {
                 onClick={() => showTab(t.id)}
               >
                 {t.label}
-                {tabCounts && <span className="tab__count">{tabCounts[t.id].total}</span>}
+                {tabCounts && (
+                  <span className="tab__count" title={`${tabCounts[t.id].total} in this tab (not counting dismissed or orphaned)`}>
+                    {tabCounts[t.id].total}
+                  </span>
+                )}
                 {/* While searching, the tab shows its number of matches instead of its "new" count. */}
                 {tabCounts && tabCounts[t.id].matches !== undefined ? (
                   <span className={tabCounts[t.id].matches ? "badge badge--match" : "badge"} title="Entries matching the search">
@@ -464,14 +511,33 @@ export function App() {
               onSearchChange={setSearch}
               onSelect={(id) => select({ kind: "entity", id })}
               onSelectGroup={(id) => select({ kind: "group", id })}
-              onShowOverview={() => setShowOverview(true)}
+              multi={multi}
+              onMultiChange={changeMulti}
+              onShowOverview={() => {
+                setMulti([]);
+                setShowOverview(true);
+              }}
+              batch={batch}
+              onDismissBatch={() => setBatch(null)}
+              onFindImages={findImages}
               onError={setError}
               onChanged={refresh}
             />
             }
             right={
             /* The overview is the default: shown from the title, and on any tab with nothing open yet. */
-            selected === null ? (
+            multi.length > 1 ? (
+              <MultiDetail
+                campaignId={campaign.id}
+                entityIds={multi}
+                refreshKey={refreshKey}
+                batchRunning={batch?.running ?? false}
+                onChanged={refresh}
+                onOpen={(id) => select({ kind: "entity", id })}
+                onClear={() => setMulti([])}
+                onFindImages={findImages}
+              />
+            ) : selected === null ? (
               <Overview
                 campaignId={campaign.id}
                 campaignName={campaign.name}
@@ -483,6 +549,8 @@ export function App() {
                 }}
                 onOpenDocs={() => setDocsOpen(true)}
                 onChanged={refresh}
+                batch={batch}
+                onFindImages={findImages}
               />
             ) : selected.kind === "group" ? (
               <GroupDetail
@@ -508,6 +576,15 @@ export function App() {
             )
             }
           />
+          {batchRequest && (
+            <BatchSearchDialog
+              campaignId={campaign.id}
+              entityIds={batchRequest.entityIds}
+              what={batchRequest.what}
+              onStarted={setBatch}
+              onClose={() => setBatchRequest(null)}
+            />
+          )}
           {docsOpen && (
             <DocsPanel campaign={campaign} onClose={() => setDocsOpen(false)} onChanged={refresh} onCampaignUpdated={campaignUpdated} />
           )}

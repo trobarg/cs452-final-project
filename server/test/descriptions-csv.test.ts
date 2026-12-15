@@ -93,6 +93,36 @@ describe("description import and export", () => {
     assert.equal(service.get(b).description, "Spider-like construct");
   });
 
+  test("staging puts imported text into drafts: nothing is saved, the entries aren't edited, and saving clears the draft", () => {
+    const a = entry("Khorda Bloodfist", "old");
+    const editedAt = service.get(a).updated_at;
+    const csv = exportEdited((rows) => {
+      rows[1]![6] = "Tall, scarred half-orc";
+    });
+
+    const report = service.importDescriptions(campaignId, csv, { apply: true, mode: "stage" });
+    assert.equal(report.updated.length, 1);
+    const staged = service.get(a);
+    assert.deepEqual([staged.description, staged.draft, staged.has_draft, staged.updated_at], ["old", "Tall, scarred half-orc", 1, editedAt]);
+    assert.equal(service.list(campaignId, "portrait", "default").entities[0]!.has_draft, 1);
+
+    service.update(a, { description: "Tall, scarred half-orc" });
+    assert.deepEqual([service.get(a).description, service.get(a).draft], ["Tall, scarred half-orc", null]);
+  });
+
+  test("a draft matching the saved description isn't kept, and a draft can be discarded", () => {
+    const a = entry("Khorda Bloodfist", "Scarred half-orc");
+    assert.deepEqual(service.setDraft(a, "Scarred half-orc, older"), { draft: "Scarred half-orc, older" });
+    assert.equal(service.get(a).draft, "Scarred half-orc, older");
+    assert.deepEqual(service.setDraft(a, " Scarred half-orc "), { draft: null });
+    assert.equal(service.get(a).draft, null);
+
+    service.setDraft(a, "something else");
+    service.discardDraft(a);
+    assert.equal(service.get(a).draft, null);
+    assert.throws(() => service.setDraft(9999, "x"), /doesn't exist/);
+  });
+
   test("a row whose entry was edited in the app after the export is skipped", async () => {
     const a = entry("Khorda Bloodfist", "old");
     const csv = exportEdited((rows) => {

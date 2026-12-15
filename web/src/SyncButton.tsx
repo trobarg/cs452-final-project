@@ -50,7 +50,7 @@ export function SyncButton(props: {
         active + paused === 0
           ? "No docs yet. Add one in Docs."
           : allPaused
-            ? "Every doc is paused. This syncs them once, and they stay paused."
+            ? "All docs currently paused. This syncs them once, and they stay paused."
             : "Check the active docs for edits now"
       }
       onClick={() => run(allPaused)}

@@ -54,7 +54,16 @@ export function docStatus(docs: DocLike[]) {
   };
 }
 
-/** What active and paused mean, for tooltips. */
-export const ACTIVE_PAUSED_HELP =
-  "Active docs are auto-synced while the app is open. Paused docs are skipped by auto-sync; " +
-  "they only sync through Sync now ▾ → Sync all docs, or when auto-sync is resumed in Docs.";
+/**
+ * What active and paused mean, for tooltips, given how many of each there are.
+ * Sync now only has its ▾ menu (Sync all docs) while some docs are active and
+ * others paused, so that line only appears then.
+ */
+export function activePausedHelp(docs: DocLike[]): string {
+  const { active, paused } = docStatus(docs);
+  const lines: string[] = [];
+  if (active > 0) lines.push("Active docs auto-sync while the app is open.");
+  if (active > 0 && paused > 0) lines.push("Paused docs sync only from Sync now ▾ → Sync all docs.");
+  if (active === 0 && paused > 0) lines.push("Sync now syncs them once, and they stay paused.");
+  return lines.join("\n");
+}

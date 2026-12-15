@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api, type Category, type GroupDetail as GroupDetailData } from "./api.ts";
 import { EntityPicker } from "./EntityPicker.tsx";
+import { DRAFT_SAVE_DELAY_MS } from "./EntityDetail.tsx";
 import { CheckIcon, GroupIcon, LinkIcon, TrashIcon, XIcon } from "./icons.tsx";
 
 const CATEGORY_LABELS: Record<Category, string> = {
@@ -53,6 +54,51 @@ export function GroupDetail(props: {
     sectionRef.current?.scrollTo(0, 0);
   }, [group?.id]);
 
+  // As on an entry's own page, typing keeps a draft on the server after a
+  // pause, one timer per version; leaving the group stores any still waiting.
+  const pendingDrafts = useRef(new Map<number, { text: string; timer: number }>());
+  const storeDraft = (entityId: number, text: string) => {
+    const had = (group?.members.find((m) => m.id === entityId)?.draft ?? null) !== null;
+    api
+      .setDraft(entityId, text)
+      .then(({ draft }) => {
+        setGroup((g) => (g ? { ...g, members: g.members.map((m) => (m.id === entityId ? { ...m, draft } : m)) } : g));
+        // Refresh the list only when a version's draft badge appears or goes away.
+        if (had !== (draft !== null)) props.onChanged();
+      })
+      .catch((err: Error) => setError(`Couldn't keep the draft: ${err.message}`));
+  };
+  const flushDrafts = () => {
+    for (const [entityId, pending] of pendingDrafts.current) {
+      window.clearTimeout(pending.timer);
+      storeDraft(entityId, pending.text);
+    }
+    pendingDrafts.current.clear();
+  };
+  const cancelDrafts = (ids: number[]) => {
+    for (const id of ids) {
+      const pending = pendingDrafts.current.get(id);
+      if (pending) window.clearTimeout(pending.timer);
+      pendingDrafts.current.delete(id);
+    }
+  };
+  const flushRef = useRef(flushDrafts);
+  flushRef.current = flushDrafts;
+  useEffect(() => () => flushRef.current(), [props.groupId]);
+
+  // Cmd+S (Ctrl+S elsewhere) saves every changed description in the group.
+  const saveAllKey = useRef<() => void>(() => {});
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== "s") return;
+      if (document.querySelector('[aria-modal="true"]')) return;
+      e.preventDefault();
+      saveAllKey.current();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
   useEffect(() => {
     let cancelled = false;
     setError(null);
@@ -85,8 +131,10 @@ export function GroupDetail(props: {
   const reload = async () => show(await api.getGroup(group.id));
 
   type Member = GroupDetailData["members"][number];
-  /** What a version's box starts with: its saved description, or the doc's notes as an unsaved draft. */
-  const startingText = (m: Member) => m.description || m.notes.join("; ");
+  /** A version's saved description, or the doc's notes as a starting point. */
+  const savedText = (m: Member) => m.description || m.notes.join("; ");
+  /** What a version's box starts with: its stored draft, else its saved description. */
+  const startingText = (m: Member) => m.draft ?? savedText(m);
   const textFor = (m: Member) => drafts[m.id] ?? startingText(m);
   const isChanged = (m: Member) => textFor(m).trim() !== m.description;
   const isDocDraft = (m: Member) => !m.description && m.notes.length > 0 && textFor(m).trim() === m.notes.join("; ");
@@ -95,12 +143,40 @@ export function GroupDetail(props: {
   const clearDrafts = (ids: number[]) =>
     setDrafts((current) => Object.fromEntries(Object.entries(current).filter(([id]) => !ids.includes(Number(id)))));
 
-  const saveDescriptions = (members: Member[]) =>
-    run(async () => {
+  const typeDescription = (m: Member, text: string) => {
+    setDrafts((current) => ({ ...current, [m.id]: text }));
+    cancelDrafts([m.id]);
+    const timer = window.setTimeout(() => {
+      pendingDrafts.current.delete(m.id);
+      storeDraft(m.id, text);
+    }, DRAFT_SAVE_DELAY_MS);
+    pendingDrafts.current.set(m.id, { text, timer });
+  };
+
+  const saveDescriptions = (members: Member[]) => {
+    // Saving clears each draft, so draft writes still waiting mustn't follow.
+    cancelDrafts(members.map((m) => m.id));
+    return run(async () => {
       for (const m of members) await api.updateEntity(m.id, { description: textFor(m) });
       clearDrafts(members.map((m) => m.id));
       await reload();
     });
+  };
+
+  const discardDescription = (m: Member) => {
+    cancelDrafts([m.id]);
+    clearDrafts([m.id]);
+    if (m.draft !== null) {
+      run(async () => {
+        await api.discardDraft(m.id);
+        await reload();
+      });
+    }
+  };
+
+  saveAllKey.current = () => {
+    if (group.id === props.groupId && changed.length > 0 && !saving) saveDescriptions(changed);
+  };
 
   const isPlace = group.category === "scene" || group.category === "battlemap";
   const otherKind: Category = group.category === "scene" ? "battlemap" : "scene";
@@ -259,7 +335,7 @@ export function GroupDetail(props: {
       <div className="versions-heading">
         <h3>Versions ({group.members.length})</h3>
         {changed.length > 1 && (
-          <button disabled={saving} onClick={() => saveDescriptions(changed)}>
+          <button disabled={saving} title="Shortcut: Cmd+S" onClick={() => saveDescriptions(changed)}>
             Save all {changed.length} descriptions
           </button>
         )}
@@ -326,7 +402,7 @@ export function GroupDetail(props: {
               rows={3}
               placeholder="Describe how this version should look."
               value={textFor(m)}
-              onChange={(e) => setDrafts((current) => ({ ...current, [m.id]: e.target.value }))}
+              onChange={(e) => typeDescription(m, e.target.value)}
             />
             {isChanged(m) && (
               <div className="detail-actions">
@@ -334,7 +410,7 @@ export function GroupDetail(props: {
                   Save
                 </button>
                 {!isDocDraft(m) && (
-                  <button className="secondary" disabled={saving} onClick={() => clearDrafts([m.id])}>
+                  <button className="secondary" disabled={saving} onClick={() => discardDescription(m)}>
                     Discard changes
                   </button>
                 )}

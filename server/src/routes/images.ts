@@ -88,7 +88,7 @@ export function registerImageRoutes(app: FastifyInstance, images: ImageService, 
     },
   );
 
-  app.post<{ Params: { campaignId: number }; Body: { entityIds: number[] } }>(
+  app.post<{ Params: { campaignId: number }; Body: { entityIds: number[]; useDrafts?: boolean; useDocNotes?: boolean } }>(
     "/api/campaigns/:campaignId/image-search-batch",
     {
       schema: {
@@ -97,11 +97,21 @@ export function registerImageRoutes(app: FastifyInstance, images: ImageService, 
           type: "object",
           required: ["entityIds"],
           additionalProperties: false,
-          properties: { entityIds: { type: "array", minItems: 1, maxItems: 300, items: { type: "integer", minimum: 1 } } },
+          properties: {
+            entityIds: { type: "array", minItems: 1, maxItems: 300, items: { type: "integer", minimum: 1 } },
+            useDrafts: { type: "boolean" },
+            useDocNotes: { type: "boolean" },
+          },
         },
       },
     },
-    async (request, reply) => reply.code(202).send(images.startBatch(request.params.campaignId, request.body.entityIds)),
+    async (request, reply) =>
+      reply.code(202).send(
+        images.startBatch(request.params.campaignId, request.body.entityIds, {
+          useDrafts: request.body.useDrafts,
+          useDocNotes: request.body.useDocNotes,
+        }),
+      ),
   );
 
   app.get<{ Params: { batchId: number } }>(

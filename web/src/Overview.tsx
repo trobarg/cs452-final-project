@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, type BatchStatus, type CampaignOverview, type Category, type EntityRef, type OverviewDoc } from "./api.ts";
-import { ACTIVE_PAUSED_HELP, docStatus, plural, shortWhen } from "./docStatus.ts";
+import { activePausedHelp, docStatus, plural, shortWhen } from "./docStatus.ts";
 import { CheckIcon, XIcon } from "./icons.tsx";
 
 const CATEGORY_LABELS: Record<Category, string> = {
@@ -49,7 +49,7 @@ function docSummary(docs: OverviewDoc[]): string {
 }
 
 /** One doc on the overview, with everything known about it. */
-function DocCard(props: { doc: OverviewDoc }) {
+function DocCard(props: { doc: OverviewDoc; help: string }) {
   const d = props.doc;
   const label = d.state === "paused" ? "Paused" : d.state === "unavailable" ? "Unavailable" : "Active";
   return (
@@ -66,7 +66,7 @@ function DocCard(props: { doc: OverviewDoc }) {
         </a>
         <span
           className={`badge${d.state === "unavailable" ? " badge--warn" : d.state === "active" ? " badge--ok" : ""}`}
-          title={d.state === "unavailable" ? "Active, but the app can't read it right now." : ACTIVE_PAUSED_HELP}
+          title={d.state === "unavailable" ? "Active, but the app can't read it right now." : props.help}
         >
           {label}
         </span>
@@ -133,10 +133,14 @@ export function Overview(props: {
   onOpenTab: (category: Category) => void;
   onOpenDocs: () => void;
   onChanged: () => void;
+  /** The batch image search running or last finished (App polls it). */
+  batch: BatchStatus | null;
+  /** Asks to search for images for these entries (App confirms first). */
+  onFindImages: (entityIds: number[], what: string) => void;
 }) {
   const [data, setData] = useState<CampaignOverview | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [batch, setBatch] = useState<BatchStatus | null>(null);
+  const batch = props.batch;
   // A possible duplicate being merged or cleared, so its buttons can't be pressed twice.
   const [deciding, setDeciding] = useState<number | null>(null);
 
@@ -150,21 +154,6 @@ export function Overview(props: {
       cancelled = true;
     };
   }, [props.campaignId, props.refreshKey]);
-
-  // Follow a batch search started from here until it finishes.
-  useEffect(() => {
-    if (!batch?.running) return;
-    const timer = window.setInterval(() => {
-      api
-        .batchStatus(batch.id)
-        .then((next) => {
-          setBatch(next);
-          if (!next.running) props.onChanged();
-        })
-        .catch(() => setBatch(null));
-    }, 2000);
-    return () => window.clearInterval(timer);
-  }, [batch?.id, batch?.running]);
 
   if (!data) {
     return <section className="entity-detail">{error ? <p className="banner banner--error">{error}</p> : <p className="empty">Loading…</p>}</section>;
@@ -191,20 +180,11 @@ export function Overview(props: {
     }
   }
 
-  async function searchReady() {
-    const n = ready.length;
-    const ok = window.confirm(
-      `Search for images for ${n} entries that have a description or doc notes but no images yet?\n\n` +
-        `This makes up to ${n} small Claude calls (roughly a cent each) and up to ${n * 3} Brave searches ` +
-        `(about ${Math.ceil((n * 3) / 10)}% of the free monthly credit). Results wait on each entry for you to review.`,
+  const searchReady = () =>
+    props.onFindImages(
+      ready.map((e) => e.id),
+      `${ready.length} entries with a description or draft and no images`,
     );
-    if (!ok) return;
-    try {
-      setBatch(await api.startBatchSearch(props.campaignId, ready.map((e) => e.id)));
-    } catch (err) {
-      setError((err as Error).message);
-    }
-  }
 
   return (
     <section className="entity-detail overview" aria-label="Campaign overview">
@@ -319,7 +299,7 @@ export function Overview(props: {
               </button>
             )}
           </div>
-          <p className="hint">Entries with a description or notes from the doc, and no images yet.</p>
+          <p className="hint">Entries with a description or a draft, and no images yet.</p>
           {batch?.running && (
             <p className="banner" aria-live="polite">
               Searching: {batch.done + batch.failed + batch.skipped} of {batch.total}
@@ -361,12 +341,12 @@ export function Overview(props: {
         </p>
       ) : (
         <>
-          <p className="hint" title={ACTIVE_PAUSED_HELP}>
+          <p className="hint" title={activePausedHelp(data.docs)}>
             {docSummary(data.docs)}
           </p>
           <ul className="overview-docs">
             {data.docs.map((d) => (
-              <DocCard key={d.id} doc={d} />
+              <DocCard key={d.id} doc={d} help={activePausedHelp(data.docs)} />
             ))}
           </ul>
         </>

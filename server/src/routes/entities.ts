@@ -9,7 +9,7 @@ const idParam = (name: string) => ({
   properties: { [name]: { type: "integer", minimum: 1 } },
 });
 
-const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+const plural = (n: number, word: string) => `${n} ${n === 1 ? word : word.endsWith("y") ? `${word.slice(0, -1)}ies` : `${word}s`}`;
 
 /** Browsing and editing entities. Every edit is one undoable step (undo.ts). */
 export function registerEntityRoutes(app: FastifyInstance, entities: EntityService, undo: UndoService) {
@@ -63,13 +63,13 @@ export function registerEntityRoutes(app: FastifyInstance, entities: EntityServi
   );
 
   // Reads descriptions back. Without apply=true it only previews what would change.
-  app.post<{ Params: { campaignId: number }; Querystring: { apply?: boolean }; Body: { csv: string } }>(
+  app.post<{ Params: { campaignId: number }; Querystring: { apply?: boolean; stage?: boolean }; Body: { csv: string } }>(
     "/api/campaigns/:campaignId/descriptions/import",
     {
       bodyLimit: 5 * 1024 * 1024,
       schema: {
         params: idParam("campaignId"),
-        querystring: { type: "object", properties: { apply: { type: "boolean" } } },
+        querystring: { type: "object", properties: { apply: { type: "boolean" }, stage: { type: "boolean" } } },
         body: {
           type: "object",
           required: ["csv"],
@@ -79,9 +79,11 @@ export function registerEntityRoutes(app: FastifyInstance, entities: EntityServi
       },
     },
     async (request) => {
-      const run = () => entities.importDescriptions(request.params.campaignId, request.body.csv, { apply: request.query.apply === true });
-      // Only applying changes anything; a preview isn't a step.
-      return request.query.apply === true
+      const apply = request.query.apply === true;
+      const mode = request.query.stage === true ? "stage" : "save";
+      const run = () => entities.importDescriptions(request.params.campaignId, request.body.csv, { apply, mode });
+      // Saving is an undoable step. A preview changes nothing, and staged drafts aren't part of undo history.
+      return apply && mode === "save"
         ? step(request.params.campaignId, (report) => `Import descriptions (${plural(report.updated.length, "entry")} updated)`, run)
         : run();
     },
@@ -182,6 +184,59 @@ export function registerEntityRoutes(app: FastifyInstance, entities: EntityServi
         (result) => `Mark ${plural(result.updated, "entry")} reviewed`,
         () => entities.markReviewed(request.params.campaignId, request.body.entityIds),
       ),
+  );
+
+  const idsBody = {
+    type: "object",
+    required: ["entityIds"],
+    additionalProperties: false,
+    properties: { entityIds: { type: "array", maxItems: 5000, items: { type: "integer", minimum: 1 } } },
+  };
+
+  // Several entries at once, for a selection in the list.
+  app.post<{ Params: { campaignId: number }; Body: { entityIds: number[] } }>(
+    "/api/campaigns/:campaignId/entity-summaries",
+    { schema: { params: idParam("campaignId"), body: idsBody } },
+    async (request) => entities.summaries(request.params.campaignId, request.body.entityIds),
+  );
+
+  for (const action of ["dismiss", "restore"] as const) {
+    app.post<{ Params: { campaignId: number }; Body: { entityIds: number[] } }>(
+      `/api/campaigns/:campaignId/${action}`,
+      { schema: { params: idParam("campaignId"), body: idsBody } },
+      async (request) =>
+        step(
+          request.params.campaignId,
+          (result) => `${action === "dismiss" ? "Dismiss" : "Restore"} ${plural(result.updated, "entry")}`,
+          () => entities.setStatusMany(request.params.campaignId, request.body.entityIds, action),
+        ),
+    );
+  }
+
+  // An unsaved description, kept as it's typed. Not an edit, and not an undo step.
+  app.put<{ Params: { entityId: number }; Body: { text: string } }>(
+    "/api/entities/:entityId/draft",
+    {
+      schema: {
+        params: idParam("entityId"),
+        body: {
+          type: "object",
+          required: ["text"],
+          additionalProperties: false,
+          properties: { text: { type: "string", maxLength: 10_000 } },
+        },
+      },
+    },
+    async (request) => entities.setDraft(request.params.entityId, request.body.text),
+  );
+
+  app.delete<{ Params: { entityId: number } }>(
+    "/api/entities/:entityId/draft",
+    { schema: { params: idParam("entityId") } },
+    async (request, reply) => {
+      entities.discardDraft(request.params.entityId);
+      return reply.code(204).send();
+    },
   );
 
   app.post<{ Params: { entityId: number } }>(

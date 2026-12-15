@@ -66,6 +66,7 @@
   --layer-menu: 5; /* dropdown menus, such as the Sync now options */
   --layer-dialog: 10;
   --layer-lightbox: 20;
+  --layer-toast: 30; /* undo and redo notes, above everything */
 }
 
 /* Motion: dialogs rise slightly when opening, then sink and fade when closing. */
@@ -77,6 +78,7 @@
   --dialog-rise: 10px; /* how far the dialog travels */
   --hover-fade: 120ms; /* link pills tinting on hover */
   --spin: 1s; /* one turn of the syncing icon */
+  --toast-life: 4s; /* how long an undo or redo note stays, fade in and out included */
 }
 
 * {
@@ -121,6 +123,21 @@ select {
   color: var(--text);
   border-radius: 6px;
   padding: 6px 10px;
+}
+
+/* Menus draw their own arrow, a small chevron in the muted text color, so it
+   has room from the right edge and looks the same in every browser. */
+select {
+  appearance: none;
+  padding-right: 30px;
+  background-image:
+    linear-gradient(45deg, transparent 50%, var(--muted) 50%),
+    linear-gradient(135deg, var(--muted) 50%, transparent 50%);
+  background-position:
+    calc(100% - 16px) calc(50% + 1px),
+    calc(100% - 11px) calc(50% + 1px);
+  background-size: 5px 5px;
+  background-repeat: no-repeat;
 }
 
 .app {
@@ -292,6 +309,13 @@ button.secondary {
   color: var(--ok);
 }
 
+/* An unsaved description: dashed, like something not yet final. */
+.badge--draft {
+  border-style: dashed;
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
 .badge--warn {
   border-color: var(--bad);
   color: var(--bad);
@@ -418,7 +442,8 @@ button.menu__item:focus-visible {
 
 .tab {
   display: inline-flex;
-  align-items: center;
+  /* Baseline, so the count and the numbers in the "new" and "found" chips sit on one line with the label. */
+  align-items: baseline;
   gap: 6px;
   white-space: nowrap;
 }
@@ -426,6 +451,11 @@ button.menu__item:focus-visible {
 .tab__count {
   font-size: 0.8rem;
   color: var(--muted);
+}
+
+/* The "new" and "found" chips use the same size as the count beside them. */
+.tab .badge {
+  font-size: 0.8rem;
 }
 
 .banner {
@@ -489,6 +519,8 @@ button.menu__item:focus-visible {
   list-style: none;
   margin: 0;
   padding: 0;
+  /* Dragging across rows picks entries (EntityList.tsx), so it mustn't select their text. */
+  user-select: none;
 }
 
 .entity-row,
@@ -1100,8 +1132,20 @@ button.danger {
   font-size: 0.9rem;
 }
 
-.batch-button {
-  align-self: flex-start;
+.list-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.list-actions:empty {
+  display: none;
+}
+
+/* A progress or result note takes the whole row. */
+.list-actions .banner {
+  flex-basis: 100%;
 }
 
 /* --- full-size preview --------------------------------------------------------- */
@@ -1368,6 +1412,11 @@ button.action:hover:not(:disabled) {
   width: 100%;
   min-width: 0;
   text-overflow: ellipsis;
+  /* The arrow sits a little closer to the gear than on other menus. */
+  padding-right: 26px;
+  background-position:
+    calc(100% - 13px) calc(50% + 1px),
+    calc(100% - 8px) calc(50% + 1px);
 }
 
 .campaign-picker__control .icon-button {
@@ -1978,3 +2027,130 @@ button.action:hover:not(:disabled) {
   text-underline-offset: 2px;
 }
 
+
+/* --- toast: a note in the top-right that fades by itself (Toast.tsx) -------- */
+
+.toast {
+  position: fixed;
+  top: 12px;
+  right: 12px;
+  z-index: var(--layer-toast);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: min(28rem, calc(100vw - 24px));
+  padding: 8px 8px 8px 14px;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 6px 20px var(--menu-shadow);
+  font-size: 0.9rem;
+  animation: toast-life var(--toast-life) ease-in-out forwards;
+}
+
+/* Reading it? Hovering holds it on screen. */
+.toast:hover {
+  animation-play-state: paused;
+}
+
+.toast__close {
+  display: inline-flex;
+  padding: 4px;
+  background: none;
+  border: none;
+  color: var(--muted);
+}
+
+@keyframes toast-life {
+  0% {
+    opacity: 0;
+    transform: translateY(calc(-1 * var(--dialog-rise)));
+  }
+  6%,
+  88% {
+    opacity: 1;
+    transform: none;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .toast {
+    animation-name: toast-life-still;
+  }
+  @keyframes toast-life-still {
+    0%,
+    99% {
+      opacity: 1;
+    }
+    100% {
+      opacity: 0;
+    }
+  }
+}
+
+/* --- several entries picked together (MultiDetail.tsx) ----------------------- */
+
+.multi-actions {
+  flex-wrap: wrap;
+}
+
+.multi-list {
+  list-style: none;
+  margin: 12px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.multi-card {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  padding: 8px 12px;
+}
+
+.multi-card__head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.multi-card__name {
+  font-weight: 600;
+  margin-right: auto;
+}
+
+.multi-card__text {
+  margin: 6px 0 0;
+  font-size: 0.9rem;
+  white-space: pre-wrap;
+}
+
+.multi-card__images {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.multi-card__images img {
+  width: 56px;
+  height: 56px;
+  object-fit: cover;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+}
+
+/* A checkbox with a sentence after it, as in the batch search dialog. */
+.check-line {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 4px 0;
+}

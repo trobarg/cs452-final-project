@@ -36,6 +36,8 @@ export interface EntityListItem {
   created_at: string;
   /** Every name the entity goes by, joined with " | ". */
   alias_text: string | null;
+  /** 1 when the entry has an unsaved description (description_draft). */
+  has_draft: number;
   /** Set when the list was produced by a search. */
   match?: SearchMatch;
 }
@@ -65,6 +67,8 @@ export interface GroupDetail extends GroupInfo {
     live_mention_count: number;
     is_orphaned: number;
     image_count: number;
+    /** An unsaved description, or null. */
+    draft: string | null;
     /** Distinct appearance notes from paragraphs still in the docs. */
     notes: string[];
   }[];
@@ -99,7 +103,7 @@ export interface CampaignOverview {
     unreviewed: number;
     duplicates: (EntityRef & { other: EntityRef })[];
     orphaned: EntityRef[];
-    /** Entries with a saved description (or doc notes) and no images: ready for a batch search. */
+    /** Entries with a saved description or a draft, and no images: ready for a batch search. */
     readyForImages: EntityRef[];
   };
   docs: OverviewDoc[];
@@ -157,9 +161,20 @@ export interface MentionDetail {
   removed: number;
 }
 
+/** One entry in the multi-selection view. */
+export interface EntitySummary extends EntityListItem {
+  description: string;
+  draft: string | null;
+  notes: string[];
+  /** Up to four kept images, oldest first. */
+  image_ids: number[];
+}
+
 export interface EntityDetail extends EntityListItem {
   campaign_id: number;
   description: string;
+  /** An unsaved description (description_draft), or null. */
+  draft: string | null;
   updated_at: string;
   aliases: string[];
   mentions: MentionDetail[];
@@ -186,7 +201,8 @@ const VIEW_CONDITIONS: Record<EntityView, string> = {
 
 const LIST_COLUMNS = `id, category, name, status, origin, group_id, group_source, possible_duplicate_of,
   (description <> '') AS has_description, live_mention_count, is_orphaned, first_appearance, image_count, created_at,
-  (SELECT group_concat(a.alias, ' | ') FROM entity_alias a WHERE a.entity_id = entity_summary.id) AS alias_text`;
+  (SELECT group_concat(a.alias, ' | ') FROM entity_alias a WHERE a.entity_id = entity_summary.id) AS alias_text,
+  EXISTS (SELECT 1 FROM description_draft dd WHERE dd.entity_id = entity_summary.id) AS has_draft`;
 
 /**
  * Reads the last_edited column back: "as of <ISO time>" as exported, a bare
@@ -401,7 +417,9 @@ export class EntityService {
             .all(entityId) as EntityDetail["linked"])
         : [];
 
-    return { ...base, aliases, mentions, group, possibleDuplicate, linked };
+    const draft = (this.db.prepare("SELECT text FROM description_draft WHERE entity_id = ?").pluck().get(entityId) as string | undefined) ?? null;
+
+    return { ...base, draft, aliases, mentions, group, possibleDuplicate, linked };
   }
 
   /**
@@ -428,6 +446,8 @@ export class EntityService {
 
       if (changes.description !== undefined) {
         this.db.prepare("UPDATE entity SET description = ? WHERE id = ?").run(changes.description.trim(), entityId);
+        // Saved, so it's no longer a draft.
+        this.db.prepare("DELETE FROM description_draft WHERE entity_id = ?").run(entityId);
       }
 
       if (changes.category !== undefined && changes.category !== current.category) {
@@ -486,6 +506,50 @@ export class EntityService {
       )
       .run(campaignId, JSON.stringify(entityIds)).changes;
     return { updated };
+  }
+
+  /**
+   * Dismisses (or restores) many entries at once, for a selection in the list.
+   * Only entries in this campaign that aren't already in that state change.
+   * Restoring only touches dismissed entries. Returns how many changed.
+   */
+  setStatusMany(campaignId: number, entityIds: number[], action: "dismiss" | "restore"): { updated: number } {
+    this.requireCampaign(campaignId);
+    const updated = this.db
+      .prepare(
+        `UPDATE entity SET status = ?
+          WHERE campaign_id = ? AND id IN (SELECT value FROM json_each(?)) AND ${action === "dismiss" ? "status <> 'dismissed'" : "status = 'dismissed'"}`,
+      )
+      .run(action === "dismiss" ? "dismissed" : "active", campaignId, JSON.stringify(entityIds)).changes;
+    return { updated };
+  }
+
+  /**
+   * A short summary of each of several entries, for the multi-selection view:
+   * what the list shows, plus description, draft, notes from the doc and a few
+   * kept images. In the order asked for; ids not in the campaign are left out.
+   */
+  summaries(campaignId: number, entityIds: number[]): EntitySummary[] {
+    this.requireCampaign(campaignId);
+    const rows = this.db
+      .prepare(
+        `SELECT ${LIST_COLUMNS}, description,
+                (SELECT text FROM description_draft WHERE entity_id = entity_summary.id) AS draft
+           FROM entity_summary WHERE campaign_id = ? AND id IN (SELECT value FROM json_each(?))`,
+      )
+      .all(campaignId, JSON.stringify(entityIds)) as (EntityListItem & { description: string; draft: string | null })[];
+    const notes = this.db
+      .prepare(
+        `SELECT DISTINCT m.appearance_notes FROM mention m JOIN chunk c ON c.id = m.chunk_id
+          WHERE m.entity_id = ? AND c.removed_sync_id IS NULL AND m.appearance_notes <> ''`,
+      )
+      .pluck();
+    const images = this.db.prepare("SELECT id FROM image WHERE entity_id = ? ORDER BY created_at, id LIMIT 4").pluck();
+    const byId = new Map(rows.map((r) => [r.id, r]));
+    return entityIds
+      .map((id) => byId.get(id))
+      .filter((r): r is EntityListItem & { description: string; draft: string | null } => r !== undefined)
+      .map((r) => ({ ...r, notes: notes.all(r.id) as string[], image_ids: images.all(r.id) as number[] }));
   }
 
   clearDuplicateFlag(entityId: number): EntityDetail {
@@ -851,7 +915,8 @@ export class EntityService {
 
     const rows = this.db
       .prepare(
-        `SELECT id, name, status, description, group_source, live_mention_count, is_orphaned, image_count
+        `SELECT id, name, status, description, group_source, live_mention_count, is_orphaned, image_count,
+                (SELECT text FROM description_draft WHERE entity_id = entity_summary.id) AS draft
            FROM entity_summary WHERE group_id = ? ORDER BY name COLLATE NOCASE`,
       )
       .all(groupId) as Omit<GroupDetail["members"][number], "notes">[];
@@ -1050,7 +1115,39 @@ export class EntityService {
    * silently overwrites the other. With `apply: false` nothing is saved and the
    * report previews what would happen.
    */
-  importDescriptions(campaignId: number, csvText: string, options: { apply: boolean }): ImportReport {
+  /**
+   * Keeps an unsaved description for an entry. Text that matches the saved
+   * description (ignoring surrounding spaces) isn't a draft, so it clears it.
+   * Drafts aren't edits: the entry's updated_at doesn't change.
+   */
+  setDraft(entityId: number, text: string): { draft: string | null } {
+    const entity = this.db.prepare("SELECT description FROM entity WHERE id = ?").get(entityId) as { description: string } | undefined;
+    if (!entity) throw notFound("That entry doesn't exist.");
+    if (text.trim() === entity.description) {
+      this.db.prepare("DELETE FROM description_draft WHERE entity_id = ?").run(entityId);
+      return { draft: null };
+    }
+    this.db
+      .prepare(
+        `INSERT INTO description_draft (entity_id, text) VALUES (?, ?)
+         ON CONFLICT (entity_id) DO UPDATE SET text = excluded.text, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`,
+      )
+      .run(entityId, text);
+    return { draft: text };
+  }
+
+  discardDraft(entityId: number): void {
+    this.requireEntity(entityId);
+    this.db.prepare("DELETE FROM description_draft WHERE entity_id = ?").run(entityId);
+  }
+
+  /**
+   * Reads descriptions back from a CSV. Without `apply` it only reports what
+   * would change. With `apply`, `mode` says what happens: "save" saves them
+   * (marking new entries reviewed), "stage" keeps them as drafts to review and
+   * save entry by entry.
+   */
+  importDescriptions(campaignId: number, csvText: string, options: { apply: boolean; mode?: "save" | "stage" }): ImportReport {
     this.requireCampaign(campaignId);
     let rows: string[][];
     try {
@@ -1107,13 +1204,21 @@ export class EntityService {
       changes.push({ id, description });
     });
 
-    if (options.apply && changes.length > 0) {
+    if (options.apply && changes.length > 0 && options.mode === "stage") {
+      this.db.transaction(() => {
+        for (const change of changes) this.setDraft(change.id, change.description);
+      })();
+    } else if (options.apply && changes.length > 0) {
       // All or nothing: one transaction for the whole file.
       this.db.transaction(() => {
         const save = this.db.prepare(
           "UPDATE entity SET description = ?, status = CASE status WHEN 'new' THEN 'active' ELSE status END WHERE id = ?",
         );
-        for (const change of changes) save.run(change.description, change.id);
+        const clearDraft = this.db.prepare("DELETE FROM description_draft WHERE entity_id = ?");
+        for (const change of changes) {
+          save.run(change.description, change.id);
+          clearDraft.run(change.id);
+        }
       })();
     }
     return report;
@@ -1166,14 +1271,14 @@ export class EntityService {
       )
       .all(campaignId) as EntityRef[];
 
-    // Something to search with (a description or the doc's notes) and nothing kept yet.
+    // Something I've written to search with (a saved description or a draft),
+    // and nothing kept yet. Notes pulled from the doc don't count: a batch
+    // search doesn't use them unless asked to.
     const readyForImages = this.db
       .prepare(
         `SELECT s.id, s.name, s.category FROM entity_summary s
           WHERE s.campaign_id = ? AND s.status <> 'dismissed' AND s.is_orphaned = 0 AND s.image_count = 0
-            AND (s.description <> '' OR EXISTS (
-                  SELECT 1 FROM mention m JOIN chunk c ON c.id = m.chunk_id
-                   WHERE m.entity_id = s.id AND c.removed_sync_id IS NULL AND m.appearance_notes <> ''))
+            AND (s.description <> '' OR EXISTS (SELECT 1 FROM description_draft d WHERE d.entity_id = s.id))
           ORDER BY s.category, s.name COLLATE NOCASE`,
       )
       .all(campaignId) as EntityRef[];
